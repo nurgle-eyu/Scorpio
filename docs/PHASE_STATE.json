@@ -5,7 +5,7 @@
   "requested_execution_policy": "turbo",
   "stop_after_phase": "phase_4",
   "current_phase": "phase_1",
-  "overall_status": "running",
+  "overall_status": "handoff_pending",
   "phases": {
     "phase_0": {
       "title": "内核骨架、本地底座与 Mock 全链路闭环",
@@ -22,8 +22,9 @@
       "next_phase": "phase_2",
       "requires_real_api_keys": true,
       "exit_gate_passed": true,
-      "commit_sha": null,
-      "handoff_conversation_id": null
+      "commit_sha": "0ed40c1",
+      "handoff_conversation_id": "c46c170c-4dc3-4865-8ad0-1dc2cad712fb",
+      "handoff_token": "886129ca7d424af8b7f6918cc2d1d3bb"
     },
     "phase_2": {
       "title": "CCv3 生态兼容、MCP 桥接、安全护栏与完整服务端",
@@ -53,5 +54,5 @@
       "handoff_conversation_id": null
     }
   },
-  "last_updated": "2026-12-06T06:31:00+08:00"
+  "last_updated": "2026-12-05T22:32:38.692620+00:00"
 }
