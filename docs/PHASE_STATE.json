@@ -12,8 +12,8 @@
       "next_phase": "phase_1",
       "requires_real_api_keys": false,
       "exit_gate_passed": true,
-      "commit_sha": null,
-      "handoff_conversation_id": null
+      "commit_sha": "d1d2cdd",
+      "handoff_conversation_id": "eb359bc9-4599-43ee-9435-8fa7f7873a95"
     },
     "phase_1": {
       "title": "真实模型接入、完整记忆生命周期与双核心选型",
