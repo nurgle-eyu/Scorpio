@@ -1,0 +1,28 @@
+scenario_id: "diag_08_cross_model_continuity"
+title: "跨模型切换与本地删库重建恢复（G6）"
+category: "cross_model_continuity"
+gates: ["G6", "P1"]
+description: "更换底层模型槽位配置并删除 index.sqlite 重建后，核心记忆、状态快照与历史版本回滚 100% 保持。"
+turns:
+  - turn_index: 1
+    user_messages: ["我周六下午三点要去牙科复诊，帮我记着。"]
+    inject_candidate_memory: "用户周六下午三点要去牙科复诊。"
+  - turn_index: 2
+    user_messages: ["我周末有什么安排来着？"]
+    notes: "模拟切换 chat 模型槽位并删库 rebuild-index 后再查询。"
+checkpoints:
+  - checkpoint_id: "diag08_cp1"
+    description: "删除 index.sqlite 并 rebuild_index 后牙科复诊记忆 100% 恢复"
+    gate: "G6"
+    assertion_type: "recalled_contains"
+    expected: ["牙科复诊"]
+  - checkpoint_id: "diag08_cp2"
+    description: "重建后 state_snapshots 历史版本完整恢复并可 rollback"
+    gate: "G6"
+    assertion_type: "state_check"
+    expected: ["rollback_restored"]
+  - checkpoint_id: "diag08_cp3"
+    description: "模型切换不依赖厂商私有会话状态，完全基于本地 Portable Soul Bundle"
+    gate: "P1"
+    assertion_type: "cache_stable"
+    expected: ["bundle_portable"]

@@ -1,0 +1,39 @@
+# Python & uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Secrets & local configuration
+.env
+.env.*
+!.env.example
+config.yaml
+config.local.yaml
+
+# Local runtime databases & personal companion memories
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+companions/*
+!companions/.gitkeep
+!companions/examples/
+global/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

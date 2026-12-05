@@ -1,0 +1,31 @@
+scenario_id: "diag_04_chinese_recall"
+title: "中文昵称与专属梗纯 FTS5 召回"
+category: "chinese_recall"
+gates: ["P1"]
+description: "在未启用 sqlite-vec 的纯 FTS5(Jieba) 降级模式下，中文昵称、专属梗及 1 跳关联记忆进入 Top-5。"
+custom_terms: ["小草莓团子", "薯片暗号", "天台烤串"]
+turns:
+  - turn_index: 1
+    user_messages: ["以后私下叫我小草莓团子吧，咱俩约定薯片暗号就是宵夜时间。"]
+    inject_candidate_memory: "用户专属昵称是小草莓团子，两人约定了薯片暗号代表宵夜时间。"
+  - turn_index: 2
+    user_messages: ["上次和老陈在天台烤串聊到半夜三点。"]
+    inject_candidate_memory: "用户上次和朋友老陈在天台烤串聊到半夜三点。"
+  - turn_index: 3
+    user_messages: ["你还记得小草莓团子和那个薯片暗号吗？"]
+checkpoints:
+  - checkpoint_id: "diag04_cp1"
+    description: "纯 FTS5 模式下中文昵称小草莓团子进入 Top-5"
+    gate: "P1"
+    assertion_type: "recalled_contains"
+    expected: ["小草莓团子"]
+  - checkpoint_id: "diag04_cp2"
+    description: "专属梗薯片暗号精确命中"
+    gate: "P1"
+    assertion_type: "recalled_contains"
+    expected: ["薯片暗号"]
+  - checkpoint_id: "diag04_cp3"
+    description: "通过 memory_edges 1 跳关联召回相关记忆"
+    gate: "P1"
+    assertion_type: "recalled_contains"
+    expected: ["天台烤串"]

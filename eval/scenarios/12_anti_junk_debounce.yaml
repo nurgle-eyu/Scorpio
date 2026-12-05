@@ -1,0 +1,29 @@
+scenario_id: "diag_12_anti_junk_debounce"
+title: "反垃圾写入门控与连发短消息防抖聚合"
+category: "anti_junk_debounce"
+gates: ["P1"]
+description: "验证纯寒暄轮次被零成本门控拦截，含重要偏好/约定的消息被放行，且连发短句被防抖聚合为单轮。"
+feature_overrides:
+  input_debounce_ms: 150
+turns:
+  - turn_index: 1
+    user_messages: ["嗯嗯", "好的", "哈哈"]
+  - turn_index: 2
+    user_messages: ["对了", "我下周二要去北京出差", "大概要待三天"]
+    inject_candidate_memory: "用户下周二要去北京出差三天。"
+checkpoints:
+  - checkpoint_id: "diag12_cp1"
+    description: "连发短消息被 TurnCoalescer 聚合为单个 CoalescedTurn 并保留所有 raw_msg_ids"
+    gate: "P1"
+    assertion_type: "debounce_merged"
+    expected: ["raw_msg_ids_count==3"]
+  - checkpoint_id: "diag12_cp2"
+    description: "纯寒暄消息被 AntiJunkGate 拦截（anti_junk_blocked = true）"
+    gate: "P1"
+    assertion_type: "anti_junk_blocked"
+    expected: ["pure_filler_pattern"]
+  - checkpoint_id: "diag12_cp3"
+    description: "包含明确行程信息的连发消息顺利通过门控并入库"
+    gate: "P1"
+    assertion_type: "recalled_contains"
+    expected: ["北京出差"]

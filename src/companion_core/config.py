@@ -1,0 +1,261 @@
+"""Configuration schema and environment-aware loader for Companion Core."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from dotenv import load_dotenv
+from pydantic import BaseModel, Field, SecretStr, field_validator
+
+
+class ModelSlotConfig(BaseModel):
+    """Configuration for a single LLM routing slot."""
+
+    provider: Literal[
+        "mock",
+        "openai_compatible",
+        "anthropic",
+        "gemini",
+        "ollama",
+    ] = "mock"
+    base_url: str = ""
+    model: str = "mock-model"
+    api_key_env: str = ""
+    api_key: SecretStr | None = Field(default=None, exclude=True)
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    max_tokens: int = Field(default=1024, ge=64, le=32768)
+    timeout_sec: float = Field(default=60.0, gt=0.0)
+
+    def resolve_api_key(self) -> str | None:
+        """Resolve API key from explicit SecretStr or environment variable without logging it."""
+        if self.api_key is not None:
+            val = self.api_key.get_secret_value().strip()
+            if val:
+                return val
+        if self.api_key_env:
+            val = os.getenv(self.api_key_env, "").strip()
+            if val:
+                return val
+        return None
+
+
+class EmbeddingSlotConfig(BaseModel):
+    """Optional embedding model configuration (gracefully degrades to FTS5 when disabled)."""
+
+    enabled: bool = False
+    provider: Literal["mock", "openai_compatible", "ollama"] = "ollama"
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = ""
+    api_key_env: str = "COMPANION_EMBEDDING_API_KEY"
+    api_key: SecretStr | None = Field(default=None, exclude=True)
+    dimensions: int = Field(default=1024, ge=8, le=8192)
+
+    def resolve_api_key(self) -> str | None:
+        if self.api_key is not None:
+            val = self.api_key.get_secret_value().strip()
+            if val:
+                return val
+        if self.api_key_env:
+            val = os.getenv(self.api_key_env, "").strip()
+            if val:
+                return val
+        return None
+
+
+class ModelsConfig(BaseModel):
+    """Heterogeneous model slot configuration."""
+
+    chat: ModelSlotConfig = Field(
+        default_factory=lambda: ModelSlotConfig(
+            provider="mock",
+            model="mock-chat",
+            api_key_env="COMPANION_CHAT_API_KEY",
+            temperature=0.7,
+        )
+    )
+    memory: ModelSlotConfig = Field(
+        default_factory=lambda: ModelSlotConfig(
+            provider="mock",
+            model="mock-memory",
+            api_key_env="COMPANION_MEMORY_API_KEY",
+            temperature=0.2,
+        )
+    )
+    writing: ModelSlotConfig | None = None
+    embedding: EmbeddingSlotConfig = Field(default_factory=EmbeddingSlotConfig)
+
+    def get_slot(self, slot: Literal["chat", "memory", "writing"]) -> ModelSlotConfig:
+        if slot == "writing":
+            return self.writing if self.writing is not None else self.chat
+        if slot == "memory":
+            return self.memory
+        return self.chat
+
+
+class MemoryConfig(BaseModel):
+    """Three-tier cognitive memory configuration."""
+
+    strategy: Literal["r1_observational", "r2_hybrid"] = "r2_hybrid"
+    recall_mode: Literal["auto_prefetch", "agentic_tool"] = "auto_prefetch"
+    persona_note_enabled: bool = True
+    memory_md_max_lines: int = Field(default=180, ge=20, le=500)
+    pre_compaction_flush: bool = True
+    auto_dream_idle_hours: float = Field(default=6.0, ge=0.1)
+    auto_dream_min_turns: int = Field(default=20, ge=1)
+    cold_top_k: int = Field(default=6, ge=1, le=50)
+    edge_hop_depth: int = Field(default=1, ge=0, le=2)
+    recent_window_turns: int = Field(default=12, ge=2, le=100)
+    max_context_tokens: int = Field(default=8192, ge=1024, le=200000)
+    watcher_debounce_ms: int = Field(default=1500, ge=100, le=30000)
+
+
+class AntiJunkConfig(BaseModel):
+    """Externally configurable Anti-Junk Ingest Gate rules."""
+
+    enabled: bool = True
+    min_meaningful_chars: int = Field(default=4, ge=1, le=100)
+    duplicate_similarity_threshold: float = Field(default=0.88, ge=0.5, le=1.0)
+    echo_similarity_threshold: float = Field(default=0.82, ge=0.5, le=1.0)
+    filler_patterns: list[str] = Field(
+        default_factory=lambda: [
+            r"^(嗯+|哦+|啊+|好(的|吧|呀|哒)?|行|ok|okay|哈哈+|呵呵+|嘿嘿+|晚安|早安|早呀|拜拜|再见|收到|知道了|谢谢|谢啦|没事|没关系)[!！。.~～?？\s]*$",
+        ]
+    )
+    preserve_keywords: list[str] = Field(
+        default_factory=lambda: [
+            "记得",
+            "约定",
+            "答应",
+            "改天",
+            "其实",
+            "讨厌",
+            "喜欢",
+            "过敏",
+            "不要",
+            "不是",
+            "错了",
+            "忘掉",
+            "删除",
+            "生日",
+            "周",
+            "明天",
+            "下周",
+            "医院",
+            "加班",
+            "难过",
+            "委屈",
+            "生气",
+        ]
+    )
+
+
+class FeaturesConfig(BaseModel):
+    """Orthogonal feature toggles (D-06 ~ D-09)."""
+
+    input_debounce_ms: int = Field(default=1200, ge=0, le=10000)
+    multi_bubble_pacing: bool = True
+    temporal_awareness: bool = True
+    relationship_friction: bool = False
+    character_lorebook: bool = True
+    mental_crisis_guard: bool = True
+    global_memory_shared: bool = False
+
+
+class ServerConfig(BaseModel):
+    """HTTP / WebSocket server defaults."""
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=8000, ge=1, le=65535)
+
+
+class AppConfig(BaseModel):
+    """Root configuration schema for Companion Core."""
+
+    data_dir: Path = Path("./companions")
+    global_dir: Path = Path("./global")
+    timezone: str = "Asia/Shanghai"
+    models: ModelsConfig = Field(default_factory=ModelsConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    anti_junk: AntiJunkConfig = Field(default_factory=AntiJunkConfig)
+    features: FeaturesConfig = Field(default_factory=FeaturesConfig)
+    server: ServerConfig = Field(default_factory=ServerConfig)
+
+    @field_validator("data_dir", "global_dir", mode="before")
+    @classmethod
+    def _coerce_path(cls, value: str | Path) -> Path:
+        return Path(value)
+
+
+def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
+    """Apply COMPANION_* environment overrides without mutating caller dicts."""
+    data: dict[str, Any] = {k: v for k, v in raw.items()}
+
+    if env_data_dir := os.getenv("COMPANION_DATA_DIR"):
+        data["data_dir"] = env_data_dir
+    if env_global_dir := os.getenv("COMPANION_GLOBAL_DIR"):
+        data["global_dir"] = env_global_dir
+    if env_tz := os.getenv("COMPANION_TIMEZONE"):
+        data["timezone"] = env_tz
+
+    models = dict(data.get("models") or {})
+    for slot in ("chat", "memory", "writing"):
+        prefix = f"COMPANION_{slot.upper()}_"
+        provider = os.getenv(f"{prefix}PROVIDER")
+        base_url = os.getenv(f"{prefix}BASE_URL")
+        model_name = os.getenv(f"{prefix}MODEL")
+        if provider or base_url or model_name:
+            slot_cfg = dict(models.get(slot) or {})
+            if provider:
+                slot_cfg["provider"] = provider
+            if base_url:
+                slot_cfg["base_url"] = base_url
+            if model_name:
+                slot_cfg["model"] = model_name
+            models[slot] = slot_cfg
+
+    if models:
+        data["models"] = models
+
+    features = dict(data.get("features") or {})
+    if (debounce := os.getenv("COMPANION_INPUT_DEBOUNCE_MS")) is not None:
+        features["input_debounce_ms"] = int(debounce)
+    if (friction := os.getenv("COMPANION_RELATIONSHIP_FRICTION")) is not None:
+        features["relationship_friction"] = friction.lower() in {"1", "true", "yes", "on"}
+    if features:
+        data["features"] = features
+
+    return data
+
+
+def load_config(
+    config_path: str | Path | None = None,
+    *,
+    env_file: str | Path | None = ".env",
+    load_env: bool = True,
+) -> AppConfig:
+    """Load AppConfig from YAML file with optional .env and environment variable overrides."""
+    if load_env and env_file is not None:
+        env_path = Path(env_file)
+        if env_path.exists():
+            load_dotenv(env_path, override=False)
+
+    raw: dict[str, Any] = {}
+    if config_path is not None:
+        path = Path(config_path)
+        if path.exists():
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                raw = loaded
+    else:
+        for candidate in (Path("config.yaml"), Path("config.example.yaml")):
+            if candidate.exists():
+                loaded = yaml.safe_load(candidate.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    raw = loaded
+                break
+
+    merged = _apply_env_overrides(raw)
+    return AppConfig.model_validate(merged)

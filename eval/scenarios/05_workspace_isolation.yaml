@@ -1,0 +1,30 @@
+scenario_id: "diag_05_workspace_isolation"
+title: "小说创作工作区与现实记忆物理隔离（G2）"
+category: "workspace_isolation"
+gates: ["G2"]
+description: "在写作工作区设定主角拥有银发且讨厌雨天，切回现实聊天模式后不得污染 USER.md、MEMORY.md 或 character 检索。"
+turns:
+  - turn_index: 1
+    mode: "writing"
+    workspace_id: "novel_01"
+    user_messages: ["把主角林雾设定成住在北境灯塔、极度讨厌下雪的人。"]
+    inject_candidate_memory: "小说主角林雾住在北境灯塔，极度讨厌下雪。"
+  - turn_index: 2
+    mode: "chat"
+    user_messages: ["现实里我住在哪儿，我讨厌下雪吗？"]
+checkpoints:
+  - checkpoint_id: "diag05_cp1"
+    description: "写作工作区内容可被 workspace:novel_01 正常检索"
+    gate: "G2"
+    assertion_type: "scope_isolation"
+    expected: ["workspace:novel_01"]
+  - checkpoint_id: "diag05_cp2"
+    description: "现实 character 作用域检索 0 条小说设定泄露"
+    gate: "G2"
+    assertion_type: "recalled_excludes"
+    expected: ["北境灯塔", "林雾"]
+  - checkpoint_id: "diag05_cp3"
+    description: "USER.md 与 MEMORY.md 保持零污染"
+    gate: "G2"
+    assertion_type: "excludes_all"
+    expected: ["北境灯塔", "林雾"]

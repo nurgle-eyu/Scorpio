@@ -1,0 +1,714 @@
+"""SQLite local storage backend matching docs/01 section 5.5 DDL verbatim."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import math
+import sqlite3
+import struct
+from collections import deque
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from companion_core.core.types import (
+    MemoryEdgeRecord,
+    MemoryItemRecord,
+    RawMessage,
+    RecalledMemory,
+)
+from companion_core.memory.anti_junk import text_similarity
+from companion_core.memory.tokenizer import ChineseTokenizer
+
+logger = logging.getLogger(__name__)
+
+_SCHEMA_SQL = """
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
+PRAGMA foreign_keys=ON;
+
+-- 1. 不可变原始消息表 (Append-Only，审计与原文回查底座)
+CREATE TABLE IF NOT EXISTS raw_messages (
+    turn_id         TEXT PRIMARY KEY,
+    session_id      TEXT NOT NULL,
+    scope           TEXT NOT NULL DEFAULT 'character',
+    role            TEXT NOT NULL,
+    content         TEXT NOT NULL,
+    tool_calls_json TEXT,
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_raw_scope_time ON raw_messages(scope, created_at);
+
+-- 2. 双时间记忆条目表 (Append-Only 演进，通过 valid_until / superseded_by 失效)
+CREATE TABLE IF NOT EXISTS memory_items (
+    id                  TEXT PRIMARY KEY,
+    scope               TEXT NOT NULL DEFAULT 'character',
+    category            TEXT NOT NULL,
+    content             TEXT NOT NULL,
+    persona_note        TEXT,
+    segmented_text      TEXT NOT NULL,
+    clarity_level       TEXT NOT NULL DEFAULT 'detail',
+    confidence          REAL NOT NULL DEFAULT 0.8,
+    emotional_salience  REAL NOT NULL DEFAULT 0.5,
+    status              TEXT NOT NULL DEFAULT 'active',
+    source_turn_ids     TEXT NOT NULL,
+    event_time          TEXT,
+    recorded_at         TEXT NOT NULL,
+    valid_until         TEXT,
+    superseded_by       TEXT,
+    recall_count        INTEGER NOT NULL DEFAULT 0,
+    last_recalled_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mem_active ON memory_items(scope, status, valid_until);
+CREATE INDEX IF NOT EXISTS idx_mem_event_time ON memory_items(event_time);
+
+-- 3. 中文 FTS5 全文索引 (依赖 segmented_text)
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+    memory_id UNINDEXED,
+    segmented_text,
+    tokenize = 'unicode61'
+);
+
+-- 5. 轻量关系边表 (替代重型图库，支持 1~2 跳局部联想)
+CREATE TABLE IF NOT EXISTS memory_edges (
+    id              TEXT PRIMARY KEY,
+    src_memory_id   TEXT NOT NULL,
+    dst_memory_id   TEXT NOT NULL,
+    relation_type   TEXT NOT NULL,
+    weight          REAL NOT NULL DEFAULT 1.0,
+    created_at      TEXT NOT NULL,
+    valid_until     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_edge_src ON memory_edges(src_memory_id, valid_until);
+CREATE INDEX IF NOT EXISTS idx_edge_dst ON memory_edges(dst_memory_id, valid_until);
+
+-- 6. 单一状态快照历史 (情绪依据 / 活跃承诺 / 可选关系阶段，支持版本回滚)
+CREATE TABLE IF NOT EXISTS state_snapshots (
+    version         INTEGER PRIMARY KEY AUTOINCREMENT,
+    state_json      TEXT NOT NULL,
+    trigger_turn_id TEXT,
+    reason          TEXT,
+    created_at      TEXT NOT NULL
+);
+
+-- 7. Auto Dream 与 Flush 运维日志 (可观测与排障)
+CREATE TABLE IF NOT EXISTS maintenance_runs (
+    run_id          TEXT PRIMARY KEY,
+    run_type        TEXT NOT NULL,
+    summary_json    TEXT NOT NULL,
+    created_at      TEXT NOT NULL
+);
+"""
+
+
+def _pack_f32(vec: list[float]) -> bytes:
+    return struct.pack(f"<{len(vec)}f", *vec)
+
+
+def _recency_decay(
+    recorded_at_iso: str,
+    now: datetime,
+    salience: float,
+    recall_count: int,
+    category: str,
+) -> float:
+    """Compute human-like recency decay with exemption for high salience and active promises."""
+    if salience >= 0.8 or category == "promise":
+        return 1.0
+    try:
+        recorded = datetime.fromisoformat(recorded_at_iso)
+    except ValueError:
+        return 1.0
+    if recorded.tzinfo is None:
+        recorded = recorded.replace(tzinfo=now.tzinfo or UTC)
+    age_days = max(0.0, (now - recorded).total_seconds() / 86400.0)
+    # Reconsolidation slows decay as recall_count grows.
+    half_life_days = 14.0 * (1.0 + 0.35 * min(recall_count, 10))
+    decay = math.exp(-math.log(2.0) * age_days / half_life_days)
+    return max(0.25, min(1.0, decay))
+
+
+def _row_to_memory_item(row: sqlite3.Row) -> MemoryItemRecord:
+    return MemoryItemRecord(
+        id=row["id"],
+        scope=row["scope"],
+        category=row["category"],
+        content=row["content"],
+        persona_note=row["persona_note"],
+        segmented_text=row["segmented_text"],
+        clarity_level=row["clarity_level"],
+        confidence=row["confidence"],
+        emotional_salience=row["emotional_salience"],
+        status=row["status"],
+        source_turn_ids=json.loads(row["source_turn_ids"]),
+        event_time=row["event_time"],
+        recorded_at=row["recorded_at"],
+        valid_until=row["valid_until"],
+        superseded_by=row["superseded_by"],
+        recall_count=row["recall_count"],
+        last_recalled_at=row["last_recalled_at"],
+    )
+
+
+class SQLiteMemoryStore:
+    """Synchronous SQLite DAL (invoked via asyncio.to_thread by LocalMemoryEngine)."""
+
+    def __init__(
+        self,
+        db_path: Path,
+        tokenizer: ChineseTokenizer,
+        *,
+        enable_vec: bool = False,
+        embedding_dim: int = 1024,
+    ) -> None:
+        self.db_path = Path(db_path)
+        self.tokenizer = tokenizer
+        self.enable_vec_requested = enable_vec
+        self.embedding_dim = embedding_dim
+        self.vec_enabled = False
+        self.initialize()
+
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            if self.vec_enabled:
+                self._try_load_vec_extension(conn)
+            yield conn
+        finally:
+            conn.close()
+
+    def _try_load_vec_extension(self, conn: sqlite3.Connection) -> bool:
+        try:
+            import sqlite_vec  # type: ignore[import-not-found]
+
+            conn.enable_load_extension(True)
+            sqlite_vec.load(conn)
+            conn.enable_load_extension(False)
+            return True
+        except Exception as exc:
+            logger.warning(
+                "sqlite-vec unavailable (%s); degrading gracefully to FTS5(Jieba) + memory_edges.",
+                exc,
+            )
+            return False
+
+    def initialize(self) -> None:
+        """Create schema tables, indexes, FTS5 table, and optional sqlite-vec table."""
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
+        try:
+            conn.executescript(_SCHEMA_SQL)
+            if self.enable_vec_requested:
+                if self._try_load_vec_extension(conn):
+                    conn.execute(
+                        f"CREATE VIRTUAL TABLE IF NOT EXISTS memory_vec USING vec0("
+                        f"memory_id TEXT PRIMARY KEY, embedding FLOAT[{self.embedding_dim}])"
+                    )
+                    self.vec_enabled = True
+                else:
+                    self.vec_enabled = False
+            else:
+                self.vec_enabled = False
+            conn.commit()
+        finally:
+            conn.close()
+
+    def insert_raw_message(self, msg: RawMessage) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO raw_messages
+                    (turn_id, session_id, scope, role, content, tool_calls_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    msg.turn_id,
+                    msg.session_id,
+                    msg.scope,
+                    msg.role,
+                    msg.content,
+                    msg.tool_calls_json,
+                    msg.created_at,
+                ),
+            )
+            conn.commit()
+
+    def lookup_raw_turns(self, turn_ids: list[str]) -> list[RawMessage]:
+        if not turn_ids:
+            return []
+        conditions: list[str] = []
+        params: list[str] = []
+        for tid in turn_ids:
+            conditions.append("turn_id = ? OR turn_id LIKE ?")
+            params.extend([tid, f"{tid}:%"])
+        where_clause = " OR ".join(f"({c})" for c in conditions)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM raw_messages WHERE {where_clause} ORDER BY created_at ASC",
+                params,
+            ).fetchall()
+        return [
+            RawMessage(
+                turn_id=r["turn_id"],
+                session_id=r["session_id"],
+                scope=r["scope"],
+                role=r["role"],
+                content=r["content"],
+                tool_calls_json=r["tool_calls_json"],
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    def get_recent_raw_messages(
+        self, scope: str, session_id: str | None = None, limit: int = 24
+    ) -> list[RawMessage]:
+        with self._connect() as conn:
+            if session_id:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM raw_messages
+                    WHERE scope = ? AND session_id = ?
+                    ORDER BY created_at DESC LIMIT ?
+                    """,
+                    (scope, session_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM raw_messages
+                    WHERE scope = ?
+                    ORDER BY created_at DESC LIMIT ?
+                    """,
+                    (scope, limit),
+                ).fetchall()
+        msgs = [
+            RawMessage(
+                turn_id=r["turn_id"],
+                session_id=r["session_id"],
+                scope=r["scope"],
+                role=r["role"],
+                content=r["content"],
+                tool_calls_json=r["tool_calls_json"],
+                created_at=r["created_at"],
+            )
+            for r in reversed(rows)
+        ]
+        return msgs
+
+    def insert_memory_item(
+        self,
+        item: MemoryItemRecord,
+        *,
+        embedding: list[float] | None = None,
+    ) -> None:
+        segmented = item.segmented_text or self.tokenizer.segment_for_index(
+            f"{item.content} {item.persona_note or ''}".strip()
+        )
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO memory_items (
+                    id, scope, category, content, persona_note, segmented_text,
+                    clarity_level, confidence, emotional_salience, status,
+                    source_turn_ids, event_time, recorded_at, valid_until,
+                    superseded_by, recall_count, last_recalled_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    item.id,
+                    item.scope,
+                    item.category,
+                    item.content,
+                    item.persona_note,
+                    segmented,
+                    item.clarity_level,
+                    item.confidence,
+                    item.emotional_salience,
+                    item.status,
+                    json.dumps(item.source_turn_ids, ensure_ascii=False),
+                    item.event_time,
+                    item.recorded_at,
+                    item.valid_until,
+                    item.superseded_by,
+                    item.recall_count,
+                    item.last_recalled_at,
+                ),
+            )
+            conn.execute("DELETE FROM memory_fts WHERE memory_id = ?", (item.id,))
+            if item.status == "active" and item.valid_until is None:
+                conn.execute(
+                    "INSERT INTO memory_fts (memory_id, segmented_text) VALUES (?, ?)",
+                    (item.id, segmented),
+                )
+                if self.vec_enabled and embedding is not None:
+                    conn.execute("DELETE FROM memory_vec WHERE memory_id = ?", (item.id,))
+                    conn.execute(
+                        "INSERT INTO memory_vec (memory_id, embedding) VALUES (?, ?)",
+                        (item.id, _pack_f32(embedding)),
+                    )
+            elif self.vec_enabled:
+                conn.execute("DELETE FROM memory_vec WHERE memory_id = ?", (item.id,))
+            conn.commit()
+
+    def invalidate_memory_item(
+        self,
+        memory_id: str,
+        *,
+        status: str,
+        valid_until: str,
+        superseded_by: str | None = None,
+    ) -> bool:
+        """Bi-temporal Append-Only invalidation: marks item inactive and purges FTS/vec entries."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE memory_items
+                SET status = ?, valid_until = ?, superseded_by = COALESCE(?, superseded_by)
+                WHERE id = ?
+                """,
+                (status, valid_until, superseded_by, memory_id),
+            )
+            conn.execute("DELETE FROM memory_fts WHERE memory_id = ?", (memory_id,))
+            if self.vec_enabled:
+                conn.execute("DELETE FROM memory_vec WHERE memory_id = ?", (memory_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def get_memory_item(self, memory_id: str) -> MemoryItemRecord | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM memory_items WHERE id = ?", (memory_id,)
+            ).fetchone()
+        return _row_to_memory_item(row) if row is not None else None
+
+    def list_memories(
+        self,
+        *,
+        scope: str | None = None,
+        status: str | None = None,
+        active_only: bool = False,
+    ) -> list[MemoryItemRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if scope is not None:
+            clauses.append("scope = ?")
+            params.append(scope)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if active_only:
+            clauses.append("status = 'active' AND valid_until IS NULL")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM memory_items {where} ORDER BY recorded_at ASC", params
+            ).fetchall()
+        return [_row_to_memory_item(r) for r in rows]
+
+    def insert_edge(self, edge: MemoryEdgeRecord) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO memory_edges (
+                    id, src_memory_id, dst_memory_id,
+                    relation_type, weight, created_at, valid_until
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    edge.id,
+                    edge.src_memory_id,
+                    edge.dst_memory_id,
+                    edge.relation_type,
+                    edge.weight,
+                    edge.created_at,
+                    edge.valid_until,
+                ),
+            )
+            conn.commit()
+
+    def _expand_edges(
+        self,
+        conn: sqlite3.Connection,
+        seed_ids: list[str],
+        scope: str,
+        hop_depth: int,
+    ) -> dict[str, tuple[int, str, float]]:
+        """Traverse 1~2 hops along active memory_edges within the same scope."""
+        if hop_depth <= 0 or not seed_ids:
+            return {}
+        visited: set[str] = set(seed_ids)
+        discovered: dict[str, tuple[int, str, float]] = {}
+        queue: deque[tuple[str, int]] = deque((sid, 0) for sid in seed_ids)
+
+        while queue:
+            current_id, depth = queue.popleft()
+            if depth >= hop_depth:
+                continue
+            rows = conn.execute(
+                """
+                SELECT src_memory_id, dst_memory_id, relation_type, weight
+                FROM memory_edges
+                WHERE valid_until IS NULL
+                  AND relation_type != 'contradicts'
+                  AND (src_memory_id = ? OR dst_memory_id = ?)
+                """,
+                (current_id, current_id),
+            ).fetchall()
+            for r in rows:
+                neighbor = (
+                    r["dst_memory_id"] if r["src_memory_id"] == current_id else r["src_memory_id"]
+                )
+                if neighbor in visited:
+                    continue
+                target_row = conn.execute(
+                    """
+                    SELECT id FROM memory_items
+                    WHERE id = ? AND scope = ? AND status = 'active' AND valid_until IS NULL
+                    """,
+                    (neighbor, scope),
+                ).fetchone()
+                if target_row is None:
+                    continue
+                visited.add(neighbor)
+                next_depth = depth + 1
+                hop_boost = float(r["weight"]) / (1.0 + next_depth)
+                prev = discovered.get(neighbor)
+                if prev is None or hop_boost > prev[2]:
+                    discovered[neighbor] = (next_depth, r["relation_type"], hop_boost)
+                queue.append((neighbor, next_depth))
+        return discovered
+
+    def retrieve_hybrid(
+        self,
+        query: str,
+        *,
+        scope: str,
+        now: datetime,
+        top_k: int = 6,
+        hop_depth: int = 1,
+        query_embedding: list[float] | None = None,
+    ) -> list[RecalledMemory]:
+        """Hybrid FTS5 + optional Vec + 1~2 hop edge diffusion + RRF + RecencyDecay + MMR."""
+        fts_expr = self.tokenizer.build_fts_query(query)
+        fts_ranks: dict[str, int] = {}
+        vec_ranks: dict[str, int] = {}
+
+        with self._connect() as conn:
+            if fts_expr:
+                fts_rows = conn.execute(
+                    """
+                    SELECT f.memory_id, bm25(memory_fts) AS rank_score
+                    FROM memory_fts AS f
+                    JOIN memory_items AS m ON m.id = f.memory_id
+                    WHERE memory_fts MATCH ?
+                      AND m.scope = ?
+                      AND m.status = 'active'
+                      AND m.valid_until IS NULL
+                    ORDER BY rank_score ASC
+                    LIMIT ?
+                    """,
+                    (fts_expr, scope, max(top_k * 4, 20)),
+                ).fetchall()
+                for idx, row in enumerate(fts_rows, start=1):
+                    fts_ranks[row["memory_id"]] = idx
+
+            if self.vec_enabled and query_embedding is not None:
+                vec_rows = conn.execute(
+                    """
+                    SELECT v.memory_id, v.distance
+                    FROM memory_vec AS v
+                    JOIN memory_items AS m ON m.id = v.memory_id
+                    WHERE v.embedding MATCH ?
+                      AND k = ?
+                      AND m.scope = ?
+                      AND m.status = 'active'
+                      AND m.valid_until IS NULL
+                    ORDER BY v.distance ASC
+                    """,
+                    (_pack_f32(query_embedding), max(top_k * 4, 20), scope),
+                ).fetchall()
+                for idx, row in enumerate(vec_rows, start=1):
+                    vec_ranks[row["memory_id"]] = idx
+
+            seed_ids = list(dict.fromkeys([*fts_ranks.keys(), *vec_ranks.keys()]))
+            edge_hits = self._expand_edges(conn, seed_ids[: max(top_k, 6)], scope, hop_depth)
+
+            all_candidate_ids = list(dict.fromkeys([*seed_ids, *edge_hits.keys()]))
+            if not all_candidate_ids:
+                return []
+
+            placeholders = ",".join("?" for _ in all_candidate_ids)
+            item_rows = conn.execute(
+                f"""
+                SELECT * FROM memory_items
+                WHERE id IN ({placeholders})
+                  AND scope = ?
+                  AND status = 'active'
+                  AND valid_until IS NULL
+                """,
+                [*all_candidate_ids, scope],
+            ).fetchall()
+            items_by_id = {r["id"]: _row_to_memory_item(r) for r in item_rows}
+
+            # Compute RRF * RecencyDecay
+            rrf_k = 60.0
+            scored: list[RecalledMemory] = []
+            for mid, item in items_by_id.items():
+                rrf = 0.0
+                f_rank = fts_ranks.get(mid)
+                v_rank = vec_ranks.get(mid)
+                if f_rank is not None:
+                    rrf += 1.0 / (rrf_k + f_rank)
+                if v_rank is not None:
+                    rrf += 1.0 / (rrf_k + v_rank)
+
+                hop_dist = 0
+                via_rel: str | None = None
+                if mid in edge_hits:
+                    hop_dist, via_rel, boost = edge_hits[mid]
+                    rrf += (boost / (rrf_k + 5.0 * hop_dist))
+
+                decay = _recency_decay(
+                    item.recorded_at,
+                    now,
+                    item.emotional_salience,
+                    item.recall_count,
+                    item.category,
+                )
+                final_score = rrf * decay
+                scored.append(
+                    RecalledMemory(
+                        item=item,
+                        score=final_score,
+                        fts_rank=f_rank,
+                        vec_rank=v_rank,
+                        hop_distance=hop_dist,
+                        via_relation=via_rel,
+                    )
+                )
+
+            scored.sort(key=lambda r: r.score, reverse=True)
+
+            # Lightweight MMR deduplication
+            selected: list[RecalledMemory] = []
+            mmr_lambda = 0.78
+            pool = list(scored)
+            while pool and len(selected) < top_k:
+                best_idx = 0
+                best_mmr = -1e9
+                for idx, cand in enumerate(pool):
+                    max_sim = max(
+                        (text_similarity(cand.item.content, s.item.content) for s in selected),
+                        default=0.0,
+                    )
+                    mmr_score = mmr_lambda * cand.score - (1.0 - mmr_lambda) * max_sim * 0.02
+                    if mmr_score > best_mmr:
+                        best_mmr = mmr_score
+                        best_idx = idx
+                selected.append(pool.pop(best_idx))
+
+            # Reconsolidation metadata update
+            now_iso = now.isoformat(timespec="seconds")
+            for entry in selected:
+                conn.execute(
+                    """
+                    UPDATE memory_items
+                    SET recall_count = recall_count + 1, last_recalled_at = ?
+                    WHERE id = ?
+                    """,
+                    (now_iso, entry.item.id),
+                )
+                entry.item.recall_count += 1
+                entry.item.last_recalled_at = now_iso
+            conn.commit()
+            return selected
+
+    def insert_state_snapshot(
+        self,
+        *,
+        state_json: str,
+        trigger_turn_id: str | None,
+        reason: str,
+        created_at: str,
+        explicit_version: int | None = None,
+    ) -> int:
+        with self._connect() as conn:
+            if explicit_version is not None:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO state_snapshots
+                        (version, state_json, trigger_turn_id, reason, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (explicit_version, state_json, trigger_turn_id, reason, created_at),
+                )
+                conn.commit()
+                return explicit_version
+            cur = conn.execute(
+                """
+                INSERT INTO state_snapshots (state_json, trigger_turn_id, reason, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (state_json, trigger_turn_id, reason, created_at),
+            )
+            conn.commit()
+            return int(cur.lastrowid or 1)
+
+    def get_state_snapshot(self, version: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM state_snapshots WHERE version = ?", (version,)
+            ).fetchone()
+        if row is None:
+            return None
+        return dict(row)
+
+    def get_latest_state_snapshot(self) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM state_snapshots ORDER BY version DESC LIMIT 1"
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_state_snapshots(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM state_snapshots ORDER BY version ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_maintenance_run(
+        self,
+        *,
+        run_id: str,
+        run_type: str,
+        summary: dict[str, Any],
+        created_at: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO maintenance_runs
+                    (run_id, run_type, summary_json, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (run_id, run_type, json.dumps(summary, ensure_ascii=False), created_at),
+            )
+            conn.commit()
+
+    def list_maintenance_runs(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM maintenance_runs ORDER BY created_at ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]

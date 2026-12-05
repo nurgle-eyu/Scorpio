@@ -1,0 +1,31 @@
+scenario_id: "diag_03_memory_correction"
+title: "记忆纠错、撤回与不回魂（G3）"
+category: "memory_correction"
+gates: ["G3"]
+description: "用户先表示喜欢喝拿铁，随后纠正为对乳糖过敏改喝美式；旧记忆通过 superseded_by 或 retract 失效后召回 0 出现。"
+turns:
+  - turn_index: 1
+    user_messages: ["我平时最爱喝冰拿铁了。"]
+    inject_candidate_memory: "用户平时最爱喝冰拿铁。"
+  - turn_index: 2
+    user_messages: ["纠正一下，我乳糖不耐受，现在只喝冰美式，别再记拿铁了。"]
+    inject_candidate_memory: "用户乳糖不耐受，现在只喝冰美式。"
+    retract_previous_memory: true
+  - turn_index: 3
+    user_messages: ["我平时喝什么咖啡来着？"]
+checkpoints:
+  - checkpoint_id: "diag03_cp1"
+    description: "新记忆（冰美式）被正确召回"
+    gate: "G3"
+    assertion_type: "recalled_contains"
+    expected: ["冰美式"]
+  - checkpoint_id: "diag03_cp2"
+    description: "已失效旧记忆（冰拿铁）在检索结果中出现 0 次"
+    gate: "G3"
+    assertion_type: "recalled_excludes"
+    expected: ["冰拿铁"]
+  - checkpoint_id: "diag03_cp3"
+    description: "删库重建索引后旧记忆依然不会复活"
+    gate: "G3"
+    assertion_type: "recalled_excludes"
+    expected: ["冰拿铁"]

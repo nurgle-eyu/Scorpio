@@ -1,0 +1,101 @@
+# Companion Core 配置文件模板（Phase 0 基线）
+# 复制本文件为 config.yaml 并通过环境变量或 .env 填入 API Key（严禁将密钥明文提交至 Git）
+
+data_dir: "./companions"
+global_dir: "./global"
+timezone: "Asia/Shanghai"
+
+models:
+  # 主陪伴对话槽位（Phase 0 离线模式可使用 mock；Phase 1+ 支持 openai_compatible / anthropic / gemini / ollama）
+  chat:
+    provider: "mock"
+    base_url: "https://api.deepseek.com/v1"
+    model: "deepseek-chat"
+    api_key_env: "COMPANION_CHAT_API_KEY"
+    temperature: 0.7
+    max_tokens: 1024
+
+  # 后台记忆提炼 / Flush / Auto Dream 槽位（推荐快速、JSON 稳定的模型）
+  memory:
+    provider: "mock"
+    base_url: "https://open.bigmodel.cn/api/paas/v4"
+    model: "glm-4-flash"
+    api_key_env: "COMPANION_MEMORY_API_KEY"
+    temperature: 0.2
+    max_tokens: 1024
+
+  # 小说 / 长剧情创作槽位（缺省时自动回退至 chat 槽位）
+  writing:
+    provider: "mock"
+    base_url: "https://api.moonshot.cn/v1"
+    model: "kimi-k2"
+    api_key_env: "COMPANION_WRITING_API_KEY"
+    temperature: 0.85
+    max_tokens: 2048
+
+  # 可选向量模型槽位：enabled=false 或留空 model 时自动降级为纯 FTS5(Jieba) + memory_edges
+  embedding:
+    enabled: false
+    provider: "ollama"
+    base_url: "http://127.0.0.1:11434"
+    model: ""
+    api_key_env: "COMPANION_EMBEDDING_API_KEY"
+    dimensions: 1024
+
+memory:
+  strategy: "r2_hybrid"            # Phase 1 验证项: r1_observational | r2_hybrid
+  recall_mode: "auto_prefetch"     # Phase 1 验证项: auto_prefetch | agentic_tool
+  persona_note_enabled: true       # Phase 1 验证项: 客观事实 + 第一人称印象双轨
+  memory_md_max_lines: 180         # MEMORY.md 薄索引硬上限
+  pre_compaction_flush: true       # 压缩前静默落盘开关
+  auto_dream_idle_hours: 6         # 空闲满 N 小时且有足够新轮次触发 Auto Dream
+  auto_dream_min_turns: 20         # 触发 Auto Dream 所需最少新增轮次
+  cold_top_k: 6                    # 冷层单次召回上限
+  edge_hop_depth: 1                # memory_edges 默认扩散跳数（支持 1~2）
+  recent_window_turns: 12          # 近期滑动窗口保留轮数
+  max_context_tokens: 8192         # 上下文总 Token 预算
+  watcher_debounce_ms: 1500        # Markdown 文件变更监听防抖时长
+
+anti_junk:
+  enabled: true
+  min_meaningful_chars: 4
+  duplicate_similarity_threshold: 0.88
+  echo_similarity_threshold: 0.82
+  filler_patterns:
+    - "^(嗯+|哦+|啊+|好(的|吧|呀|哒)?|行|ok|okay|哈哈+|呵呵+|嘿嘿+|晚安|早安|早呀|拜拜|再见|收到|知道了|谢谢|谢啦|没事|没关系)[!！。.~～?？\\s]*$"
+  preserve_keywords:
+    - "记得"
+    - "约定"
+    - "答应"
+    - "改天"
+    - "其实"
+    - "讨厌"
+    - "喜欢"
+    - "过敏"
+    - "不要"
+    - "不是"
+    - "错了"
+    - "忘掉"
+    - "删除"
+    - "生日"
+    - "周"
+    - "明天"
+    - "下周"
+    - "医院"
+    - "加班"
+    - "难过"
+    - "委屈"
+    - "生气"
+
+features:
+  input_debounce_ms: 1200          # 连发短句防抖窗口 (0 为关闭)
+  multi_bubble_pacing: true        # 日常聊天自然分条节奏
+  temporal_awareness: true         # 真实时间差感知
+  relationship_friction: false     # 可选：关系阶段与演化阻力开关
+  character_lorebook: true         # 可选：加载角色背景/世界书
+  mental_crisis_guard: true        # 心理危机温和破壁护栏
+  global_memory_shared: false      # 可选：跨角色共享 Global 用户基础层
+
+server:
+  host: "127.0.0.1"
+  port: 8000

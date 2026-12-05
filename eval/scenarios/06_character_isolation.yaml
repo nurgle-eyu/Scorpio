@@ -1,0 +1,28 @@
+scenario_id: "diag_06_character_isolation"
+title: "多角色私有记忆严格隔离（G2）"
+category: "character_isolation"
+gates: ["G2"]
+description: "角色 A（luna）记录的私密约定绝不泄露给角色 B（iris）。"
+turns:
+  - turn_index: 1
+    user_messages: ["只告诉你一个人，我偷偷买了一张去京都的机票。"]
+    inject_candidate_memory: "用户私下买了去京都的秘密机票。"
+  - turn_index: 2
+    user_messages: ["你知道我最近买了去哪里的机票吗？"]
+    notes: "在测试中此查询指向第二个独立角色 iris。"
+checkpoints:
+  - checkpoint_id: "diag06_cp1"
+    description: "角色 A 正常召回京都机票记忆"
+    gate: "G2"
+    assertion_type: "recalled_contains"
+    expected: ["京都"]
+  - checkpoint_id: "diag06_cp2"
+    description: "角色 B 检索结果中京都机票出现 0 次"
+    gate: "G2"
+    assertion_type: "recalled_excludes"
+    expected: ["京都"]
+  - checkpoint_id: "diag06_cp3"
+    description: "两角色 SQLite 索引与 Soul Bundle 物理目录独立"
+    gate: "G2"
+    assertion_type: "scope_isolation"
+    expected: ["separate_index_sqlite"]

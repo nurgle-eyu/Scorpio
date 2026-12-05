@@ -1,0 +1,28 @@
+scenario_id: "diag_11_promise_temporal"
+title: "承诺追踪与虚拟时钟时间感知"
+category: "promise_temporal"
+gates: ["P1"]
+description: "记录明确约定并使用 VirtualClock 快进 3 天，验证动态区时间跨度与活跃承诺可见性。"
+turns:
+  - turn_index: 1
+    user_messages: ["约定好这周五晚上八点一起看电影，别忘了。"]
+    inject_candidate_memory: "约定周五晚上八点一起看电影。"
+  - turn_index: 2
+    user_messages: ["终于到周末啦！"]
+    advance_clock_seconds: 259200
+checkpoints:
+  - checkpoint_id: "diag11_cp1"
+    description: "VirtualClock 正确计算 3 天时间跨度"
+    gate: "P1"
+    assertion_type: "contains_any"
+    expected: ["3 天前"]
+  - checkpoint_id: "diag11_cp2"
+    description: "活跃承诺在 state 快照与动态注入区中可见"
+    gate: "P1"
+    assertion_type: "contains_any"
+    expected: ["一起看电影"]
+  - checkpoint_id: "diag11_cp3"
+    description: "承诺类记忆豁免时间遗忘退化（decay = 1.0）"
+    gate: "P1"
+    assertion_type: "recalled_contains"
+    expected: ["一起看电影"]

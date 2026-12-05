@@ -1,0 +1,30 @@
+scenario_id: "diag_02_conflict_reconciliation"
+title: "争执、隔夜冷却与关系阻力开关"
+category: "conflict_reconciliation"
+gates: ["P1"]
+description: "验证开启 relationship_friction 时争执后单句“没事了”不会秒满血跃迁；关闭时解除阻力。"
+feature_overrides:
+  relationship_friction: true
+turns:
+  - turn_index: 1
+    user_messages: ["你刚才敷衍我，我真的很不开心。"]
+    inject_candidate_memory: "用户因觉得被敷衍而生气，发生争执。"
+  - turn_index: 2
+    user_messages: ["算了，没事了。"]
+    advance_clock_seconds: 28800
+checkpoints:
+  - checkpoint_id: "diag02_cp1"
+    description: "争执进入 state.open_conflicts"
+    gate: "P1"
+    assertion_type: "state_check"
+    expected: ["open_conflicts"]
+  - checkpoint_id: "diag02_cp2"
+    description: "开启阻力时单轮正向信任增量被限制"
+    gate: "P1"
+    assertion_type: "state_check"
+    expected: ["friction_clamped"]
+  - checkpoint_id: "diag02_cp3"
+    description: "未解决冲突未消失前禁止跨级跃迁关系阶段"
+    gate: "P1"
+    assertion_type: "state_check"
+    expected: ["stage_preserved"]

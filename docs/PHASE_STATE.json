@@ -1,0 +1,56 @@
+{
+  "project": "companion-core",
+  "tech_stack": "python3.11+uv+fastapi+pydantic_v2+sqlite_fts5_jieba_vec",
+  "auto_handoff_enabled": true,
+  "stop_after_phase": "phase_4",
+  "current_phase": "phase_1",
+  "overall_status": "running",
+  "phases": {
+    "phase_0": {
+      "title": "内核骨架、本地底座与 Mock 全链路闭环",
+      "status": "completed",
+      "next_phase": "phase_1",
+      "requires_real_api_keys": false,
+      "exit_gate_passed": true,
+      "commit_sha": null,
+      "handoff_conversation_id": null
+    },
+    "phase_1": {
+      "title": "真实模型接入、完整记忆生命周期与双核心选型",
+      "status": "in_progress",
+      "next_phase": "phase_2",
+      "requires_real_api_keys": true,
+      "exit_gate_passed": false,
+      "commit_sha": null,
+      "handoff_conversation_id": null
+    },
+    "phase_2": {
+      "title": "CCv3 生态兼容、MCP 桥接、安全护栏与完整服务端",
+      "status": "pending",
+      "next_phase": "phase_3",
+      "requires_real_api_keys": false,
+      "exit_gate_passed": false,
+      "commit_sha": null,
+      "handoff_conversation_id": null
+    },
+    "phase_3": {
+      "title": "极简 Web 调试台、长程压测与 v0.1.0 开源发布准备",
+      "status": "pending",
+      "next_phase": "phase_4",
+      "requires_real_api_keys": false,
+      "exit_gate_passed": false,
+      "commit_sha": null,
+      "handoff_conversation_id": null
+    },
+    "phase_4": {
+      "title": "开源生态扩展包与终态收尾（v0.2+）",
+      "status": "pending",
+      "next_phase": null,
+      "requires_real_api_keys": false,
+      "exit_gate_passed": false,
+      "commit_sha": null,
+      "handoff_conversation_id": null
+    }
+  },
+  "last_updated": "2026-12-05T18:32:00+08:00"
+}

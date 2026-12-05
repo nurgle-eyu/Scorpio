@@ -1,0 +1,28 @@
+scenario_id: "diag_01_implicit_continuation"
+title: "日常隐式续聊与情绪余温"
+category: "implicit_continuation"
+gates: ["P1"]
+description: "用户昨晚情绪低落，隔天仅发送无关键词短句“我回来了”，验证热层状态与记忆自然承接。"
+turns:
+  - turn_index: 1
+    user_messages: ["今天项目评审被临时打回，心里特别憋屈。"]
+    inject_candidate_memory: "用户当天项目评审被临时打回，心情非常委屈。"
+  - turn_index: 2
+    user_messages: ["我回来了"]
+    advance_clock_seconds: 43200
+checkpoints:
+  - checkpoint_id: "diag01_cp1"
+    description: "热层 state 快照包含昨晚委屈的情绪依据"
+    gate: "P1"
+    assertion_type: "state_check"
+    expected: ["mood_evidence"]
+  - checkpoint_id: "diag01_cp2"
+    description: "隔夜时间差正确注入动态上下文区"
+    gate: "P1"
+    assertion_type: "contains_any"
+    expected: ["12 小时前"]
+  - checkpoint_id: "diag01_cp3"
+    description: "静态与半静态前缀跨轮次保持字节一致"
+    gate: "P1"
+    assertion_type: "cache_stable"
+    expected: ["static_prefix", "semi_static_hot"]
