@@ -1,13 +1,30 @@
-"""Companion Core CLI entry point (Phase 0: init, rebuild-index)."""
+"""Companion Core CLI entry point (init, rebuild-index, dream, eval)."""
 
 from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Literal
 
 import typer
 
-from companion_core.config import load_config
+from companion_core.config import AppConfig, load_config
+from companion_core.eval.ab_matrix import run_ab_matrix
+from companion_core.eval.blind_export import export_blind_eval_pack
+from companion_core.eval.budget import RealEvalBudget
+from companion_core.eval.diagnostic_runner import run_diagnostic_suite
+from companion_core.eval.reporting import (
+    EvalRunArtifact,
+    generate_run_id,
+    load_eval_run,
+    render_eval_report_markdown,
+    save_eval_run,
+)
+from companion_core.eval.user_simulator import run_longrun_suite
+from companion_core.llm.router import (
+    HeterogeneousModelRouter,
+    check_real_model_credentials,
+)
 from companion_core.memory.bundle import SoulBundleManager
 from companion_core.memory.engine import LocalMemoryEngine
 
@@ -16,6 +33,12 @@ app = typer.Typer(
     help="Companion Core — local-first cognitive & memory core CLI.",
     no_args_is_help=True,
 )
+eval_app = typer.Typer(
+    name="eval",
+    help="Run diagnostic, controlled A/B selection, and long-run evaluation suites.",
+    no_args_is_help=True,
+)
+app.add_typer(eval_app, name="eval")
 
 
 @app.command("init")
@@ -76,6 +99,192 @@ def rebuild_index(
         f"state_snapshots={report.state_snapshots_restored}, "
         f"md_facts={report.markdown_facts_indexed}"
     )
+
+
+@app.command("dream")
+def dream_companion(
+    name: str = typer.Argument(..., help="Companion identifier to run Auto Dream on."),
+    config_path: Path | None = typer.Option(
+        None, "--config", "-c", help="Path to config.yaml."
+    ),
+    data_dir: Path | None = typer.Option(
+        None, "--data-dir", help="Override companions data directory."
+    ),
+) -> None:
+    """Manually trigger 4-step offline Auto Dream consolidation."""
+    cfg = load_config(config_path)
+    if data_dir is not None:
+        cfg.data_dir = data_dir
+
+    router = HeterogeneousModelRouter(cfg.models, max_cost_usd=cfg.eval.max_cost_usd)
+    engine = LocalMemoryEngine(cfg, model_router=router)
+    report = asyncio.run(engine.run_auto_dream(name, trigger="manual_cli"))
+    typer.echo(
+        f"Auto Dream '{name}' [{report.status}]: "
+        f"conflicts={report.conflicts_resolved}, "
+        f"merged={report.merged_count}, "
+        f"dates={report.normalized_dates_count}, "
+        f"decayed={report.decayed_count}, "
+        f"memory_md_lines={report.memory_md_lines}"
+    )
+
+
+@eval_app.command("check-credentials")
+def eval_check_credentials(
+    config_path: Path | None = typer.Option(
+        None, "--config", "-c", help="Path to config.yaml."
+    ),
+) -> None:
+    """Check whether real LLM credentials are configured without exposing secret values."""
+    cfg = load_config(config_path)
+    report = check_real_model_credentials(cfg)
+    typer.echo(report.model_dump_json(indent=2))
+    if not report.ready_for_real_eval:
+        raise typer.Exit(code=2)
+
+
+@eval_app.command("run")
+def eval_run(
+    suite: str = typer.Option(
+        "diag", "--suite", "-s", help="Evaluation suite: diag | ab | longrun."
+    ),
+    config_path: Path | None = typer.Option(
+        None, "--config", "-c", help="Path to config.yaml."
+    ),
+    mode: str = typer.Option(
+        "mock", "--mode", "-m", help="Execution mode: mock (offline) | real (live LLM APIs)."
+    ),
+    turns: int = typer.Option(
+        50, "--turns", help="Turns per simulated persona for longrun suite (50~100)."
+    ),
+    max_cost_usd: float | None = typer.Option(
+        None, "--max-cost-usd", help="Hard cost cap in USD for real API evaluation."
+    ),
+    scenarios_dir: Path = typer.Option(
+        Path("eval/scenarios"), "--scenarios-dir", help="Directory containing diagnostic YAMLs."
+    ),
+    output_dir: Path | None = typer.Option(
+        None, "--output-dir", help="Directory to store evaluation run artifacts."
+    ),
+) -> None:
+    """Run diagnostic (12 scenarios), controlled A/B matrix, or 4-persona longrun suite."""
+    if suite not in ("diag", "ab", "longrun"):
+        typer.echo(f"Unsupported suite '{suite}'. Choose from: diag, ab, longrun.", err=True)
+        raise typer.Exit(code=1)
+    if mode not in ("mock", "real"):
+        typer.echo(f"Unsupported mode '{mode}'. Choose from: mock, real.", err=True)
+        raise typer.Exit(code=1)
+
+    cfg = load_config(config_path)
+    if max_cost_usd is not None:
+        cfg.eval.max_cost_usd = max_cost_usd
+    runs_root = output_dir or cfg.eval.output_dir
+
+    typed_suite: Literal["diag", "ab", "longrun"] = suite  # type: ignore[assignment]
+    typed_mode: Literal["mock", "real"] = mode  # type: ignore[assignment]
+    run_id = generate_run_id(typed_suite, typed_mode)
+
+    router_factory = None
+    if mode == "real":
+        cred = check_real_model_credentials(cfg)
+        if not cred.ready_for_real_eval:
+            typer.echo(
+                f"Real evaluation blocked ({cred.reason}). "
+                f"Configure required env vars: {', '.join(cred.missing_env_vars)}",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+
+        run_dir = Path(runs_root) / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            shared_budget = RealEvalBudget(run_dir)
+        except ValueError as exc:
+            typer.echo(f"Real evaluation opt-in/budget gate blocked: {exc}", err=True)
+            raise typer.Exit(code=2) from None
+
+        def _real_factory(run_cfg: AppConfig) -> HeterogeneousModelRouter:
+            return HeterogeneousModelRouter(
+                run_cfg.models,
+                max_cost_usd=run_cfg.eval.max_cost_usd,
+                real_budget=shared_budget,
+            )
+
+        router_factory = _real_factory
+
+    artifact = EvalRunArtifact(run_id=run_id, suite=typed_suite, mode=typed_mode)
+    if typed_suite == "diag":
+        artifact.diagnostic = asyncio.run(
+            run_diagnostic_suite(
+                cfg,
+                scenarios_dir=scenarios_dir,
+                router_factory=router_factory,
+            )
+        )
+    elif typed_suite == "ab":
+        artifact.ab_matrix = asyncio.run(
+            run_ab_matrix(
+                cfg,
+                scenarios_dir=scenarios_dir,
+                mode=typed_mode,
+                router_factory=router_factory,
+            )
+        )
+    else:
+        artifact.longrun = asyncio.run(
+            run_longrun_suite(
+                cfg,
+                turns_per_persona=turns,
+                router_factory=router_factory,
+            )
+        )
+
+    saved_path = save_eval_run(artifact, runs_root)
+    typer.echo(f"Completed eval run '{run_id}' -> {saved_path}")
+
+
+@eval_app.command("report")
+def eval_report(
+    run_id: str = typer.Argument(..., help="Run ID returned by `companion eval run`."),
+    runs_dir: Path = typer.Option(
+        Path("eval/runs"), "--runs-dir", help="Directory containing evaluation run folders."
+    ),
+    blind_export: bool = typer.Option(
+        False, "--blind-export", help="Also export anonymous side-by-side blind evaluation pack."
+    ),
+    left_variant: str = typer.Option(
+        "char_raw_persona", "--left-variant", help="Baseline variant ID for blind export."
+    ),
+    right_variant: str = typer.Option(
+        "mem_r2_hybrid", "--right-variant", help="Candidate variant ID for blind export."
+    ),
+) -> None:
+    """Render Markdown comparison report and optional anonymous blind evaluation pack."""
+    artifact = load_eval_run(run_id, runs_dir)
+    md = render_eval_report_markdown(artifact)
+    run_root = Path(runs_dir) / run_id
+    report_path = run_root / "report.md"
+    report_path.write_text(md, encoding="utf-8")
+    typer.echo(f"Generated report -> {report_path}")
+
+    if blind_export:
+        if artifact.ab_matrix is None:
+            typer.echo(
+                "Blind export requires an 'ab' suite run artifact.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        pack = export_blind_eval_pack(
+            artifact.ab_matrix,
+            run_root / "blind",
+            run_id=run_id,
+            left_variant_id=left_variant,
+            right_variant_id=right_variant,
+        )
+        typer.echo(
+            f"Exported blind eval pack ({pack.item_count} items) -> {pack.markdown_path} "
+            f"(key: {pack.key_path})"
+        )
 
 
 def main() -> None:

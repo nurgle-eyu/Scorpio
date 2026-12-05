@@ -47,3 +47,45 @@
   - Phase 0 已在 `LocalMemoryEngine` 预留 `pre_compaction_flush`、`run_auto_dream` 签名及 `maintenance_runs` 表，并在 `eval/scenarios/` 落盘 12 诊断场景（36 检查点），Phase 1 可直接承接。
   - **关键提醒（真实 API Key 熔断规则）**：Phase 1 需先用 Mock 跑通全套 `eval` 与选型管道，再检查环境变量 / `.env` 是否配置真实模型 API Key（如 `COMPANION_CHAT_API_KEY` 等）。若缺失真实 Key，务必按规范将 `PHASE_STATE.json` 置为 `waiting_for_user` 并向用户汇报所需环境变量，**严禁伪造实验数据或跳过对照直接进入 Phase 2**。
 
+## Phase 1 启动后的流程修订
+
+- 用户确认项目目标执行策略为 Turbo，并反馈既有 Phase 1 对话显示 Default。继续使用原对话，在 Antigravity 的项目权限设置中核对实际策略；现有 Phase 0 完成记录和 Phase 1 对话 ID 保留。
+- 真实评测启用与预算规则见阶段手册 §2。后续交接依次执行 claim、保存宿主回执、核对权限和 activate。本次修订未执行阶段准出或创建对话。
+
+## Phase 1（代码与 Mock 全链路已完成，等待真实模型凭据与预算确认）
+
+- **时间**：2026-12-05T21:42:00+08:00
+- **状态**：`waiting_for_user`（原因：`missing_api_keys_for_phase1_eval`，严格遵守规范禁止伪造真实评测或跳过选型进入 Phase 2）
+- **已完成交付物与关键路径**：
+  - 真实异构 `ModelRouter` 与费用/缓存/TTFT 追踪：
+    - `src/companion_core/llm/usage.py`（`CallUsageRecord` / `UsageTracker` / 按模型计价估算 / 严格未知计价阻断）
+    - `src/companion_core/llm/router.py`（`HeterogeneousModelRouter`：OpenAI-compatible SSE 流式 + tool_calls + cached_tokens、Ollama NDJSON + `/api/embed`、Mock 委托、`RealEvalBudget` 预扣上限、`check_real_model_credentials` 脱敏检查）
+  - 完整记忆生命周期与 R1/R2 候选策略：
+    - `src/companion_core/memory/lifecycle.py`（中文相对日期转绝对 ISO 日期、三级清晰度退化 `detail → summary → impression` 与高显著度/承诺豁免、召回再巩固、语义冲突检测、`MemoryExtractor`）
+    - `src/companion_core/memory/engine.py`、`src/companion_core/memory/sqlite_store.py`、`src/companion_core/memory/bundle.py`、`src/companion_core/memory/anti_junk.py`、`src/companion_core/memory/tokenizer.py`（完整 `Pre-Compaction Memory Flush`、四步 `Auto Dream`、R1 持续观察流 `memory/observations.md` 隔离、连发纯寒暄多行过滤、Jieba 词典缓存加速）
+  - 角色去 AI 味候选与 Agentic 召回模式：
+    - `src/companion_core/character/persona_engine.py`（`raw_persona` vs `soul_plus_anchors` vs `skill_injected` 三组对照候选）
+    - `src/companion_core/llm/context_assembler.py`、`src/companion_core/core/pipeline.py`、`src/companion_core/safety/memory_guard.py`（支持 `r1_observational` vs `r2_hybrid`、`auto_prefetch` vs `agentic_tool` 内置只读 `memory_search` / `lookup_raw_turns` 工具、`persona_note_enabled` 开关，严格保持 Segment 1/2 字节级缓存稳定与作用域硬隔离）
+  - 完整 `companion eval` 与 `companion dream` CLI：
+    - `src/companion_core/eval/ai_tone.py`（AI 味四类黑名单 + 5 轮滑窗复读率检测）
+    - `src/companion_core/eval/diagnostic_runner.py`（12 场景 / 36 检查点全量诊断运行器）
+    - `src/companion_core/eval/ab_matrix.py`（6 组控制变量 A/B 选型矩阵运行器）
+    - `src/companion_core/eval/user_simulator.py`（4 类画像 50~100 轮长程压测模拟器）
+    - `src/companion_core/eval/blind_export.py`（匿名 Candidate A/B 盲评包导出与计分器）
+    - `src/companion_core/eval/reporting.py`、`src/companion_core/cli.py`（`companion dream`、`companion eval check-credentials`、`companion eval run --suite <diag|ab|longrun> --mode <mock|real>`、`companion eval report <run_id> --blind-export`）
+  - 测试套件：`tests/phase1/test_model_router_and_usage.py`、`tests/phase1/test_memory_lifecycle_and_strategies.py`、`tests/phase1/test_eval_suite_and_cli.py`（叠加既有 `tests/phase1/test_workflow_safety.py`）。
+- **实际运行验证结果**：
+  - `uv run ruff check .`：All checks passed!（0 错误）
+  - `uv run pytest -v`：**41 passed in 59.39s**（Phase 0 全部 16 项 + Phase 1 全部 25 项，0 失败，0 跳过）
+  - 诊断集 Mock 实测：12/12 场景、36/36 检查点（G1~G6 与 P1 全部 100%）、中文召回 100%、Anti-Junk 拦截 100%、AI 味检出 0.0%；
+  - 50 轮 × 4 画像（200 轮）长程闭环 Mock 实测：`MEMORY.md` 最大 23 行（<=180）、过期相对日期残留 0.00%（<=2%）、Anti-Junk 拦截率 100%（>=85%）、AI 味 0.0%（<=5%）、5 轮复读率 0.0%（<=10%）、G2 工作区污染 0、G3 撤回复活 0。
+- **阻塞项与恢复命令（需用户提供真实模型凭据与费用上限）**：
+  - 当前环境变量与本地 `.env` 缺失：`COMPANION_CHAT_API_KEY`、`COMPANION_MEMORY_API_KEY`（可选 `COMPANION_WRITING_API_KEY`），以及真实评测显式开关与上限 `COMPANION_REAL_EVAL=1`、`COMPANION_REAL_EVAL_MAX_USD=<美元上限>`。
+  - 配置本地 `.env` 与非 `mock` 的 `config.yaml`（指定 DeepSeek / Kimi / GLM 或本地 Ollama 槽位）后，可依次执行：
+    1. `uv run companion eval check-credentials`
+    2. `uv run companion eval run --suite ab --mode real --config config.yaml`
+    3. `uv run companion eval run --suite longrun --mode real --turns 50 --config config.yaml`
+    4. `uv run companion eval report <run_id> --blind-export`
+  - 完成真实对照实验、产出 `docs/reports/phase1_selection_report.md` 并更新 `config.example.yaml` 推荐默认值后，即可按规范交接进入 Phase 2。
+
+

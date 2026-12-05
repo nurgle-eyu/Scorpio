@@ -8,10 +8,19 @@ from typing import Any, Literal
 
 import yaml
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
-class ModelSlotConfig(BaseModel):
+class EnvironmentCredential(BaseModel):
+    api_key_env: str = ""
+
+    def resolve_api_key(self) -> str | None:
+        if not self.api_key_env:
+            return None
+        return os.getenv(self.api_key_env, "").strip() or None
+
+
+class ModelSlotConfig(EnvironmentCredential):
     """Configuration for a single LLM routing slot."""
 
     provider: Literal[
@@ -23,26 +32,15 @@ class ModelSlotConfig(BaseModel):
     ] = "mock"
     base_url: str = ""
     model: str = "mock-model"
-    api_key_env: str = ""
-    api_key: SecretStr | None = Field(default=None, exclude=True)
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     max_tokens: int = Field(default=1024, ge=64, le=32768)
     timeout_sec: float = Field(default=60.0, gt=0.0)
-
-    def resolve_api_key(self) -> str | None:
-        """Resolve API key from explicit SecretStr or environment variable without logging it."""
-        if self.api_key is not None:
-            val = self.api_key.get_secret_value().strip()
-            if val:
-                return val
-        if self.api_key_env:
-            val = os.getenv(self.api_key_env, "").strip()
-            if val:
-                return val
-        return None
+    input_price_per_1m: float | None = Field(default=None, ge=0.0)
+    cached_input_price_per_1m: float | None = Field(default=None, ge=0.0)
+    output_price_per_1m: float | None = Field(default=None, ge=0.0)
 
 
-class EmbeddingSlotConfig(BaseModel):
+class EmbeddingSlotConfig(EnvironmentCredential):
     """Optional embedding model configuration (gracefully degrades to FTS5 when disabled)."""
 
     enabled: bool = False
@@ -50,19 +48,7 @@ class EmbeddingSlotConfig(BaseModel):
     base_url: str = "http://127.0.0.1:11434"
     model: str = ""
     api_key_env: str = "COMPANION_EMBEDDING_API_KEY"
-    api_key: SecretStr | None = Field(default=None, exclude=True)
     dimensions: int = Field(default=1024, ge=8, le=8192)
-
-    def resolve_api_key(self) -> str | None:
-        if self.api_key is not None:
-            val = self.api_key.get_secret_value().strip()
-            if val:
-                return val
-        if self.api_key_env:
-            val = os.getenv(self.api_key_env, "").strip()
-            if val:
-                return val
-        return None
 
 
 class ModelsConfig(BaseModel):
@@ -103,8 +89,13 @@ class MemoryConfig(BaseModel):
     persona_note_enabled: bool = True
     memory_md_max_lines: int = Field(default=180, ge=20, le=500)
     pre_compaction_flush: bool = True
+    pre_compaction_threshold_ratio: float = Field(default=0.80, ge=0.4, le=0.98)
     auto_dream_idle_hours: float = Field(default=6.0, ge=0.1)
     auto_dream_min_turns: int = Field(default=20, ge=1)
+    r1_max_observations: int = Field(default=40, ge=5, le=200)
+    clarity_summary_days: float = Field(default=7.0, ge=0.5)
+    clarity_impression_days: float = Field(default=21.0, ge=1.0)
+    auto_extract_enabled: bool = False
     cold_top_k: int = Field(default=6, ge=1, le=50)
     edge_hop_depth: int = Field(default=1, ge=0, le=2)
     recent_window_turns: int = Field(default=12, ge=2, le=100)
@@ -162,6 +153,23 @@ class FeaturesConfig(BaseModel):
     character_lorebook: bool = True
     mental_crisis_guard: bool = True
     global_memory_shared: bool = False
+    character_strategy: Literal["raw_persona", "soul_plus_anchors", "skill_injected"] = (
+        "soul_plus_anchors"
+    )
+
+
+class EvalConfig(BaseModel):
+    """Evaluation runner safety & budget controls."""
+
+    real_eval_enabled: bool = False
+    max_cost_usd: float = Field(default=5.0, ge=0.0)
+    default_longrun_turns: int = Field(default=50, ge=10, le=500)
+    output_dir: Path = Path("./eval/runs")
+
+    @field_validator("output_dir", mode="before")
+    @classmethod
+    def _coerce_output_dir(cls, value: str | Path) -> Path:
+        return Path(value)
 
 
 class ServerConfig(BaseModel):
@@ -181,6 +189,7 @@ class AppConfig(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     anti_junk: AntiJunkConfig = Field(default_factory=AntiJunkConfig)
     features: FeaturesConfig = Field(default_factory=FeaturesConfig)
+    eval: EvalConfig = Field(default_factory=EvalConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
 
     @field_validator("data_dir", "global_dir", mode="before")
@@ -216,16 +225,50 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
                 slot_cfg["model"] = model_name
             models[slot] = slot_cfg
 
+    emb_enabled = os.getenv("COMPANION_EMBEDDING_ENABLED")
+    emb_provider = os.getenv("COMPANION_EMBEDDING_PROVIDER")
+    emb_base_url = os.getenv("COMPANION_EMBEDDING_BASE_URL")
+    emb_model = os.getenv("COMPANION_EMBEDDING_MODEL")
+    if any(v is not None for v in (emb_enabled, emb_provider, emb_base_url, emb_model)):
+        emb_cfg = dict(models.get("embedding") or {})
+        if emb_enabled is not None:
+            emb_cfg["enabled"] = emb_enabled.lower() in {"1", "true", "yes", "on"}
+        if emb_provider:
+            emb_cfg["provider"] = emb_provider
+        if emb_base_url:
+            emb_cfg["base_url"] = emb_base_url
+        if emb_model:
+            emb_cfg["model"] = emb_model
+        models["embedding"] = emb_cfg
+
     if models:
         data["models"] = models
+
+    memory = dict(data.get("memory") or {})
+    if strategy := os.getenv("COMPANION_MEMORY_STRATEGY"):
+        memory["strategy"] = strategy
+    if recall_mode := os.getenv("COMPANION_MEMORY_RECALL_MODE"):
+        memory["recall_mode"] = recall_mode
+    if memory:
+        data["memory"] = memory
 
     features = dict(data.get("features") or {})
     if (debounce := os.getenv("COMPANION_INPUT_DEBOUNCE_MS")) is not None:
         features["input_debounce_ms"] = int(debounce)
     if (friction := os.getenv("COMPANION_RELATIONSHIP_FRICTION")) is not None:
         features["relationship_friction"] = friction.lower() in {"1", "true", "yes", "on"}
+    if char_strategy := os.getenv("COMPANION_CHARACTER_STRATEGY"):
+        features["character_strategy"] = char_strategy
     if features:
         data["features"] = features
+
+    eval_cfg = dict(data.get("eval") or {})
+    if (real_eval := os.getenv("COMPANION_EVAL_REAL_ENABLED")) is not None:
+        eval_cfg["real_eval_enabled"] = real_eval.lower() in {"1", "true", "yes", "on"}
+    if (max_cost := os.getenv("COMPANION_EVAL_MAX_COST_USD")) is not None:
+        eval_cfg["max_cost_usd"] = float(max_cost)
+    if eval_cfg:
+        data["eval"] = eval_cfg
 
     return data
 
@@ -257,5 +300,11 @@ def load_config(
                     raw = loaded
                 break
 
+    models = raw.get("models")
+    if isinstance(models, dict):
+        for slot in ("chat", "memory", "writing", "embedding"):
+            settings = models.get(slot)
+            if isinstance(settings, dict) and "api_key" in settings:
+                raise ValueError(f"models.{slot}.api_key is forbidden in YAML. Use api_key_env.")
     merged = _apply_env_overrides(raw)
     return AppConfig.model_validate(merged)

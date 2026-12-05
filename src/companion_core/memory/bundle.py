@@ -182,6 +182,42 @@ class SoulBundleManager:
     def read_voice_anchors(self, companion_id: str) -> str:
         return self.read_text(companion_id, "skills/voice_anchors.md")
 
+    def read_observations_md(self, companion_id: str) -> str:
+        return self.read_text(companion_id, "memory/observations.md")
+
+    def write_observations_md(self, companion_id: str, content: str) -> Path:
+        return self.write_text(companion_id, "memory/observations.md", content)
+
+    def append_observation(
+        self, companion_id: str, entry: str, *, max_entries: int = 40
+    ) -> Path:
+        """Append a chronological observation line for R1 strategy with rolling cap."""
+        existing = self.read_observations_md(companion_id)
+        header = "# Observations — 持续观察流（R1 候选策略）"
+        lines = [
+            ln.strip()
+            for ln in existing.splitlines()
+            if ln.strip().startswith("- ")
+        ]
+        cleaned = entry.strip()
+        if cleaned:
+            bullet = cleaned if cleaned.startswith("- ") else f"- {cleaned}"
+            lines.append(bullet)
+        if len(lines) > max_entries:
+            lines = lines[-max_entries:]
+        rendered = header + "\n\n" + "\n".join(lines) + "\n"
+        return self.write_observations_md(companion_id, rendered)
+
+    def list_journal_entries(
+        self, companion_id: str, *, limit_files: int = 14
+    ) -> list[tuple[str, str]]:
+        """Read recent dated markdown journal files (newest last)."""
+        journal_dir = self.resolve_companion_file(companion_id, "memory", "journal")
+        if not journal_dir.exists():
+            return []
+        files = sorted(journal_dir.glob("*.md"))[-limit_files:]
+        return [(f.stem, f.read_text(encoding="utf-8")) for f in files]
+
     def read_global_user(self) -> str:
         if not self.global_memory_shared:
             return ""
@@ -259,6 +295,7 @@ class SoulBundleManager:
         user_md = self.read_user(companion_id)
         user_global_md = self.read_global_user()
         memory_md = self.read_memory_md(companion_id)
+        observations_md = self.read_observations_md(companion_id)
 
         canon_sheet_md = ""
         if scope.startswith("workspace:"):
@@ -283,6 +320,7 @@ class SoulBundleManager:
             user_md=user_md,
             user_global_md=user_global_md,
             memory_md=memory_md,
+            observations_md=observations_md,
             canon_sheet_md=canon_sheet_md,
             custom_skills_md=custom_skills,
         )

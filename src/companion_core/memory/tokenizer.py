@@ -51,11 +51,30 @@ _STOPWORDS = frozenset(
 )
 
 
+_BASE_FREQ: dict[str, int] | None = None
+_BASE_TOTAL: int = 0
+
+
+def _clone_base_tokenizer() -> jieba.Tokenizer:
+    """Create an isolated jieba.Tokenizer by cloning the once-loaded base frequency dict."""
+    global _BASE_FREQ, _BASE_TOTAL
+    if _BASE_FREQ is None:
+        base = jieba.Tokenizer()
+        base.initialize()
+        _BASE_FREQ = dict(base.FREQ)
+        _BASE_TOTAL = base.total
+    tok = jieba.Tokenizer()
+    tok.FREQ = dict(_BASE_FREQ)
+    tok.total = _BASE_TOTAL
+    tok.initialized = True
+    return tok
+
+
 class ChineseTokenizer:
     """Segments Chinese/English mixed text for FTS5 indexing and query matching."""
 
     def __init__(self, custom_terms: Iterable[str] = ()) -> None:
-        self._tokenizer = jieba.Tokenizer()
+        self._tokenizer = _clone_base_tokenizer()
         self._custom_terms: set[str] = set()
         if custom_terms:
             self.add_terms(custom_terms)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from companion_core.character.persona_engine import DE_AI_SKILL_BLOCK
 from companion_core.config import AppConfig
 from companion_core.core.clock import VirtualClock
 from companion_core.core.types import (
@@ -67,14 +68,26 @@ class ContextAssembler:
     ) -> ContextBundle:
         """Build a 4-segment ContextBundle with guaranteed prefix cache byte stability."""
         # [Segment 1] Completely static prefix — NEVER includes timestamps, state, or cold recall.
-        static_parts: list[str] = [_MODE_GUIDELINES[turn.mode]]
-        if hot.soul_md.strip():
-            static_parts.append(hot.soul_md.strip())
-        if hot.voice_anchors_md.strip() and turn.mode == InteractionMode.CHAT:
-            static_parts.append(hot.voice_anchors_md.strip())
-        for skill_md in hot.custom_skills_md:
-            if skill_md.strip():
-                static_parts.append(skill_md.strip())
+        char_strategy = self.config.features.character_strategy
+        static_parts: list[str] = []
+        if char_strategy == "raw_persona" and turn.mode == InteractionMode.CHAT:
+            static_parts.append(
+                "[Framework Rules — Basic Companion Mode]\n"
+                "- 扮演给定角色与用户对话，绝不编造未执行成功的外部工具操作。"
+            )
+            if hot.soul_md.strip():
+                static_parts.append(hot.soul_md.strip())
+        else:
+            static_parts.append(_MODE_GUIDELINES[turn.mode])
+            if hot.soul_md.strip():
+                static_parts.append(hot.soul_md.strip())
+            if hot.voice_anchors_md.strip() and turn.mode == InteractionMode.CHAT:
+                static_parts.append(hot.voice_anchors_md.strip())
+            if char_strategy == "skill_injected" and turn.mode == InteractionMode.CHAT:
+                static_parts.append(DE_AI_SKILL_BLOCK)
+            for skill_md in hot.custom_skills_md:
+                if skill_md.strip():
+                    static_parts.append(skill_md.strip())
         if self.config.features.character_lorebook and constant_lore:
             lore_text = "\n\n".join(
                 f"[Constant Lore: {e.title or e.entry_id}]\n{e.content.strip()}"
@@ -96,6 +109,11 @@ class ContextAssembler:
             and hot.canon_sheet_md.strip()
         ):
             semi_parts.append(hot.canon_sheet_md.strip())
+        elif self.config.memory.strategy == "r1_observational":
+            if hot.observations_md.strip():
+                semi_parts.append(hot.observations_md.strip())
+            elif hot.memory_md.strip():
+                semi_parts.append(hot.memory_md.strip())
         elif hot.memory_md.strip():
             semi_parts.append(hot.memory_md.strip())
         semi_static_hot = "\n\n".join(semi_parts)

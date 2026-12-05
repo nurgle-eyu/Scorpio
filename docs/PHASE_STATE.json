@@ -2,9 +2,18 @@
   "project": "companion-core",
   "tech_stack": "python3.11+uv+fastapi+pydantic_v2+sqlite_fts5_jieba_vec",
   "auto_handoff_enabled": true,
+  "requested_execution_policy": "turbo",
   "stop_after_phase": "phase_4",
   "current_phase": "phase_1",
-  "overall_status": "running",
+  "overall_status": "waiting_for_user",
+  "waiting_reason": "missing_api_keys_for_phase1_eval",
+  "missing_env_vars": [
+    "COMPANION_CHAT_API_KEY",
+    "COMPANION_MEMORY_API_KEY",
+    "COMPANION_WRITING_API_KEY",
+    "COMPANION_REAL_EVAL",
+    "COMPANION_REAL_EVAL_MAX_USD"
+  ],
   "phases": {
     "phase_0": {
       "title": "内核骨架、本地底座与 Mock 全链路闭环",
@@ -52,5 +61,5 @@
       "handoff_conversation_id": null
     }
   },
-  "last_updated": "2026-12-05T18:32:00+08:00"
+  "last_updated": "2026-12-05T21:42:00+08:00"
 }

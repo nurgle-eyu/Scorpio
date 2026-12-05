@@ -78,6 +78,13 @@ class AntiJunkGate:
             if pattern.match(stripped):
                 return AntiJunkDecision(allowed=False, reason="pure_filler_pattern")
 
+        # Handle coalesced multi-line burst messages where every single line is a pure filler
+        lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+        if len(lines) > 1 and all(
+            any(p.match(ln) for p in self._compiled_fillers) for ln in lines
+        ):
+            return AntiJunkDecision(allowed=False, reason="pure_filler_pattern")
+
         normalized = _normalize_text(stripped)
         if len(normalized) < self.config.min_meaningful_chars:
             return AntiJunkDecision(allowed=False, reason="too_short_low_information")

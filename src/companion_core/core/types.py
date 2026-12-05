@@ -88,6 +88,7 @@ class HotMemorySnapshot(BaseModel):
     user_md: str = ""
     user_global_md: str = ""
     memory_md: str = ""
+    observations_md: str = ""
     canon_sheet_md: str = ""
     custom_skills_md: list[str] = Field(default_factory=list)
 
@@ -219,6 +220,7 @@ class DreamReport(BaseModel):
     conflicts_resolved: int = 0
     merged_count: int = 0
     decayed_count: int = 0
+    normalized_dates_count: int = 0
     memory_md_lines: int = 0
     status: Literal["ok", "skipped", "stub", "failed"] = "ok"
     notes: str = ""
@@ -392,4 +394,5 @@ class TurnContext(BaseModel):
     guarded_response: str | None = None
     crisis_triggered: bool = False
     hook_trace: list[str] = Field(default_factory=list)
+    llm_usage: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)

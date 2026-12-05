@@ -21,6 +21,7 @@ from companion_core.core.types import (
     RecalledMemory,
 )
 from companion_core.memory.anti_junk import text_similarity
+from companion_core.memory.lifecycle import reconsolidate_clarity
 from companion_core.memory.tokenizer import ChineseTokenizer
 
 logger = logging.getLogger(__name__)
@@ -617,21 +618,166 @@ class SQLiteMemoryStore:
                         best_idx = idx
                 selected.append(pool.pop(best_idx))
 
-            # Reconsolidation metadata update
+            # Reconsolidation metadata update (refresh recall_count, last_recalled_at, & clarity)
             now_iso = now.isoformat(timespec="seconds")
             for entry in selected:
+                new_clarity = reconsolidate_clarity(entry.item.clarity_level)
                 conn.execute(
                     """
                     UPDATE memory_items
-                    SET recall_count = recall_count + 1, last_recalled_at = ?
+                    SET recall_count = recall_count + 1,
+                        last_recalled_at = ?,
+                        clarity_level = ?
                     WHERE id = ?
                     """,
-                    (now_iso, entry.item.id),
+                    (now_iso, new_clarity, entry.item.id),
                 )
                 entry.item.recall_count += 1
                 entry.item.last_recalled_at = now_iso
+                entry.item.clarity_level = new_clarity
             conn.commit()
             return selected
+
+    def update_memory_fields(
+        self,
+        memory_id: str,
+        *,
+        content: str | None = None,
+        clarity_level: str | None = None,
+        status: str | None = None,
+        valid_until: str | None = None,
+        superseded_by: str | None = None,
+        source_turn_ids: list[str] | None = None,
+        emotional_salience: float | None = None,
+        confidence: float | None = None,
+    ) -> MemoryItemRecord | None:
+        """Update lifecycle fields of an existing memory item and keep FTS5 in sync."""
+        existing = self.get_memory_item(memory_id)
+        if existing is None:
+            return None
+        new_content = content if content is not None else existing.content
+        new_clarity = clarity_level if clarity_level is not None else existing.clarity_level
+        new_status = status if status is not None else existing.status
+        new_valid_until = valid_until if valid_until is not None else existing.valid_until
+        new_superseded_by = superseded_by if superseded_by is not None else existing.superseded_by
+        new_sources = source_turn_ids if source_turn_ids is not None else existing.source_turn_ids
+        new_salience = (
+            emotional_salience if emotional_salience is not None else existing.emotional_salience
+        )
+        new_conf = confidence if confidence is not None else existing.confidence
+        new_seg = self.tokenizer.segment_for_index(
+            f"{new_content} {existing.persona_note or ''}".strip()
+        )
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE memory_items
+                SET content = ?,
+                    segmented_text = ?,
+                    clarity_level = ?,
+                    status = ?,
+                    valid_until = ?,
+                    superseded_by = ?,
+                    source_turn_ids = ?,
+                    emotional_salience = ?,
+                    confidence = ?
+                WHERE id = ?
+                """,
+                (
+                    new_content,
+                    new_seg,
+                    new_clarity,
+                    new_status,
+                    new_valid_until,
+                    new_superseded_by,
+                    json.dumps(new_sources, ensure_ascii=False),
+                    new_salience,
+                    new_conf,
+                    memory_id,
+                ),
+            )
+            conn.execute("DELETE FROM memory_fts WHERE memory_id = ?", (memory_id,))
+            if new_status == "active" and new_valid_until is None:
+                conn.execute(
+                    "INSERT INTO memory_fts (memory_id, segmented_text) VALUES (?, ?)",
+                    (memory_id, new_seg),
+                )
+            elif self.vec_enabled:
+                conn.execute("DELETE FROM memory_vec WHERE memory_id = ?", (memory_id,))
+            conn.commit()
+        return self.get_memory_item(memory_id)
+
+    def list_edges_for_memory(
+        self, memory_id: str, *, relation_type: str | None = None
+    ) -> list[MemoryEdgeRecord]:
+        """List active edges touching `memory_id`."""
+        with self._connect() as conn:
+            if relation_type is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM memory_edges
+                    WHERE valid_until IS NULL
+                      AND relation_type = ?
+                      AND (src_memory_id = ? OR dst_memory_id = ?)
+                    """,
+                    (relation_type, memory_id, memory_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM memory_edges
+                    WHERE valid_until IS NULL
+                      AND (src_memory_id = ? OR dst_memory_id = ?)
+                    """,
+                    (memory_id, memory_id),
+                ).fetchall()
+        return [
+            MemoryEdgeRecord(
+                id=r["id"],
+                src_memory_id=r["src_memory_id"],
+                dst_memory_id=r["dst_memory_id"],
+                relation_type=r["relation_type"],
+                weight=r["weight"],
+                created_at=r["created_at"],
+                valid_until=r["valid_until"],
+            )
+            for r in rows
+        ]
+
+    def count_user_turns_since(self, scope: str, since_iso: str | None = None) -> int:
+        """Count user turns recorded in `scope` since `since_iso` (for Auto Dream scheduling)."""
+        with self._connect() as conn:
+            if since_iso:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt FROM raw_messages
+                    WHERE scope = ? AND role = 'user' AND created_at > ?
+                    """,
+                    (scope, since_iso),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt FROM raw_messages
+                    WHERE scope = ? AND role = 'user'
+                    """,
+                    (scope,),
+                ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def get_last_maintenance_run(self, run_type: str) -> dict[str, Any] | None:
+        """Return the latest maintenance_runs row for `run_type`."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM maintenance_runs
+                WHERE run_type = ?
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (run_type,),
+            ).fetchone()
+        return dict(row) if row is not None else None
 
     def insert_state_snapshot(
         self,
