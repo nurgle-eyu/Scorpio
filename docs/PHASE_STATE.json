@@ -5,15 +5,7 @@
   "requested_execution_policy": "turbo",
   "stop_after_phase": "phase_4",
   "current_phase": "phase_1",
-  "overall_status": "waiting_for_user",
-  "waiting_reason": "missing_api_keys_for_phase1_eval",
-  "missing_env_vars": [
-    "COMPANION_CHAT_API_KEY",
-    "COMPANION_MEMORY_API_KEY",
-    "COMPANION_WRITING_API_KEY",
-    "COMPANION_REAL_EVAL",
-    "COMPANION_REAL_EVAL_MAX_USD"
-  ],
+  "overall_status": "running",
   "phases": {
     "phase_0": {
       "title": "内核骨架、本地底座与 Mock 全链路闭环",
@@ -26,10 +18,10 @@
     },
     "phase_1": {
       "title": "真实模型接入、完整记忆生命周期与双核心选型",
-      "status": "in_progress",
+      "status": "completed",
       "next_phase": "phase_2",
       "requires_real_api_keys": true,
-      "exit_gate_passed": false,
+      "exit_gate_passed": true,
       "commit_sha": null,
       "handoff_conversation_id": null
     },
@@ -61,5 +53,5 @@
       "handoff_conversation_id": null
     }
   },
-  "last_updated": "2026-12-05T21:42:00+08:00"
+  "last_updated": "2026-12-06T06:31:00+08:00"
 }

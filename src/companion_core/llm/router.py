@@ -183,6 +183,10 @@ def bundle_to_chat_messages(bundle: ContextBundle) -> list[dict[str, Any]]:
             entry["tool_call_id"] = msg.tool_call_id
         if msg.name:
             entry["name"] = msg.name
+        if msg.tool_calls:
+            entry["tool_calls"] = msg.tool_calls
+            if not msg.content:
+                entry["content"] = None
         messages.append(entry)
 
     return messages

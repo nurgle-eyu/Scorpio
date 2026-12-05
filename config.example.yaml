@@ -1,12 +1,13 @@
-# Companion Core 配置文件模板（Phase 0 基线）
+# Companion Core 配置文件模板（Phase 1 选型实测推荐默认值）
 # 复制本文件为 config.yaml 并通过环境变量或 .env 填入 API Key（严禁将密钥明文提交至 Git）
+# 选型依据见 docs/reports/phase1_selection_report.md
 
 data_dir: "./companions"
 global_dir: "./global"
 timezone: "Asia/Shanghai"
 
 models:
-  # 主陪伴对话槽位（Phase 0 离线模式可使用 mock；Phase 1+ 支持 openai_compatible / anthropic / gemini / ollama）
+  # 主陪伴对话槽位（离线测试可用 mock；生产推荐低 TTFT 且支持 KV Cache 的 OpenAI 兼容模型或本地 Ollama）
   chat:
     provider: "mock"
     base_url: "https://api.deepseek.com/v1"
@@ -15,7 +16,7 @@ models:
     temperature: 0.7
     max_tokens: 1024
 
-  # 后台记忆提炼 / Flush / Auto Dream 槽位（推荐快速、JSON 稳定的模型）
+  # 后台记忆提炼 / Flush / Auto Dream 槽位（推荐低成本快速模型，异步执行不阻塞主回复 TTFT）
   memory:
     provider: "mock"
     base_url: "https://open.bigmodel.cn/api/paas/v4"
@@ -43,9 +44,9 @@ models:
     dimensions: 1024
 
 memory:
-  strategy: "r2_hybrid"            # Phase 1 验证项: r1_observational | r2_hybrid
-  recall_mode: "auto_prefetch"     # Phase 1 验证项: auto_prefetch | agentic_tool
-  persona_note_enabled: true       # Phase 1 验证项: 客观事实 + 第一人称印象双轨
+  strategy: "r2_hybrid"            # Phase 1 锁定默认: r2_hybrid（可选 r1_observational）
+  recall_mode: "auto_prefetch"     # Phase 1 锁定默认: auto_prefetch（可选 agentic_tool）
+  persona_note_enabled: true       # Phase 1 锁定默认: true（客观事实 + 极简第一人称印象双轨）
   memory_md_max_lines: 180         # MEMORY.md 薄索引硬上限
   pre_compaction_flush: true       # 压缩前静默落盘开关
   auto_dream_idle_hours: 6         # 空闲满 N 小时且有足够新轮次触发 Auto Dream
@@ -95,6 +96,13 @@ features:
   character_lorebook: true         # 可选：加载角色背景/世界书
   mental_crisis_guard: true        # 心理危机温和破壁护栏
   global_memory_shared: false      # 可选：跨角色共享 Global 用户基础层
+  character_strategy: "skill_injected"  # Phase 1 锁定默认: skill_injected（可选 raw_persona | soul_plus_anchors）
+
+eval:
+  real_eval_enabled: false         # 真实付费评测默认关闭，需显式设置 COMPANION_REAL_EVAL=1
+  max_cost_usd: 2.0                # 真实评测单次运行费用硬上限（USD）
+  default_longrun_turns: 50
+  output_dir: "./eval/runs"
 
 server:
   host: "127.0.0.1"

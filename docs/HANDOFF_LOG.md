@@ -88,4 +88,26 @@
     4. `uv run companion eval report <run_id> --blind-export`
   - 完成真实对照实验、产出 `docs/reports/phase1_selection_report.md` 并更新 `config.example.yaml` 推荐默认值后，即可按规范交接进入 Phase 2。
 
+## Phase 1：真实模型选型闭环完成与 Exit Gate 通过
+
+- **完成时间**：2026-12-06T06:31:00+08:00
+- **新增/更新核心交付物**：
+  - 选型报告：`docs/reports/phase1_selection_report.md`（覆盖 6 组控制变量 A/B 矩阵、3 组异构模型实测、4 类画像 × 50 轮共 200 轮真实闭环、盲评包导出路径与拍板结论）。
+  - 推荐默认配置：`config.example.yaml`（按实测数据锁定默认 `memory.strategy: "r2_hybrid"`、`memory.recall_mode: "auto_prefetch"`、`memory.persona_note_enabled: true`、`features.character_strategy: "skill_injected"`，全部保留为可配置开关）。
+  - 实测协议修复：`src/companion_core/core/types.py`、`src/companion_core/core/pipeline.py`、`src/companion_core/llm/router.py`（补齐 `agentic_tool` 追问轮次前置 `assistant.tool_calls` 序列化，并在 `tests/phase1/test_model_router_and_usage.py` 与 `tests/phase1/test_eval_suite_and_cli.py` 补齐回归测试与 CWD 隔离）。
+- **真实模型实验验证摘要（`RealEvalBudget` 统一账本上限 \$2.00，预扣 \$0.4576，剩余 \$1.5424，实测估算花费约 \$0.14）**：
+  - **6 组 A/B 对照（12 场景 / 36 检查点）**：
+    - `mem_r2_hybrid`：**36/36**、中文召回 100%、AI 味 0.0%、缓存命中 60.5%、TTFT 1,614ms、13,146 tok（\$0.0053） — 显著优于 `mem_r1_observational`（33/36、25,526 tok）与 `recall_agentic_tool`（34/36、32,874 tok）。
+    - `char_skill_injected`：**36/36**、AI 味 0.0%、缓存命中 56.5%（高于 `char_raw_persona` 的 39.0%）、费用 \$0.0054（低于基线 \$0.0056），盲评口语自然度与时间感知更优。
+  - **3 组异构模型组合**：`deepseek-flash + glm-5.3-flash`（36/36、TTFT 1,614ms、缓存 60.5%）综合体验最佳；`glm-5.3-flash` 成本最低但因推理 Token 首字 4.3s，最适合作异步 `memory` 槽位。
+  - **200 轮（4 画像 × 50 轮）真实闭环压测（8 次 Flush + 11 次 Auto Dream）**：`MEMORY.md` 最大 23 行（<=180）、过期相对日期残留 0.00%（<=2%）、Anti-Junk 拦截 100.0%（>=85%）、AI 味 0.0%（<=5%）、5 轮复读率 0.0%（<=10%）、G2 工作区污染 0、G3 撤回复活 0、前缀稳定 100%、后台仅占 3.4% Token。
+  - **本地匿名盲评包**：已导出至 gitignored 目录 `eval/runs/phase1_real_20261205/blind_character/` 与 `blind_memory/`。
+- **回归测试结果**：
+  - `uv run ruff check .`：All checks passed!（0 错误）
+  - `uv run pytest -v`：**42 passed in 64.53s**（Phase 0 16 项 + Phase 1 26 项，0 失败，0 跳过）
+- **下一阶段（Phase 2）重点提醒**：
+  - 承接 Phase 1 锁定的 `r2_hybrid + auto_prefetch + skill_injected` 默认配置，禁止硬编码锁死开关。
+  - 重点落地 CCv2/CCv3（PNG/JSON/`.charx`）与 Lorebook 引擎（带大小/解压/条目上限与路径安全校验）、`relationship_friction` 演化与多气泡/反复读监测、标准 MCP Client（G1 真实性守卫 + HITL 确认 + 写作模式禁用现实工具）、G4/G5 完整安全护栏，以及带鉴权与回环默认绑定的 FastAPI WS + OpenAI 兼容服务端（`/v1/models`, `/v1/chat/completions`）。
+
+
 

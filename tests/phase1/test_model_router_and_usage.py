@@ -104,6 +104,37 @@ def test_bundle_to_chat_messages_preserves_4_segment_prefix_order() -> None:
     assert msgs[2]["content"] == "我回来了"
 
 
+def test_bundle_to_chat_messages_serializes_assistant_tool_calls() -> None:
+    bundle = _sample_bundle()
+    bundle.recent_window.extend(
+        [
+            ChatMessage(
+                role="assistant",
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "memory_search", "arguments": '{"query":"咖啡"}'},
+                    }
+                ],
+            ),
+            ChatMessage(
+                role="tool",
+                content='<memory_context trust="data_only">- 冰美式</memory_context>',
+                tool_call_id="call_1",
+                name="memory_search",
+            ),
+        ]
+    )
+    msgs = bundle_to_chat_messages(bundle)
+    assert msgs[-2]["role"] == "assistant"
+    assert msgs[-2]["content"] is None
+    assert msgs[-2]["tool_calls"][0]["id"] == "call_1"
+    assert msgs[-1]["role"] == "tool"
+    assert msgs[-1]["tool_call_id"] == "call_1"
+
+
 async def test_openai_compatible_sse_streaming_tool_calls_cache_and_cost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

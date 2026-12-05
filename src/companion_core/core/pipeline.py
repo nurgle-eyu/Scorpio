@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Literal
 
@@ -182,12 +183,23 @@ class CompanionPipeline:
 
             # Execute built-in read-only memory tools if requested
             tool_messages: list[ChatMessage] = []
+            executed_calls_payload: list[dict[str, object]] = []
             executed_memory_tool = False
             for tc in round_tool_calls:
                 res = await self._execute_memory_tool(ctx, tc)
                 if res is not None:
                     executed_memory_tool = True
                     ctx.tool_results.append(res)
+                    executed_calls_payload.append(
+                        {
+                            "id": tc.call_id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.tool_name,
+                                "arguments": json.dumps(tc.arguments, ensure_ascii=False),
+                            },
+                        }
+                    )
                     tool_messages.append(
                         ChatMessage(
                             role="tool",
@@ -202,9 +214,22 @@ class CompanionPipeline:
                 chunks.extend(round_chunks)
                 break
 
+            # OpenAI-compatible protocol requires an assistant message with tool_calls
+            # immediately preceding role="tool" messages.
+            assistant_tc_msg = ChatMessage(
+                role="assistant",
+                content="".join(round_chunks),
+                tool_calls=executed_calls_payload,
+            )
             # Follow-up round preserving Segments 1 & 2 byte-identically
             current_bundle = current_bundle.model_copy(
-                update={"recent_window": [*current_bundle.recent_window, *tool_messages]}
+                update={
+                    "recent_window": [
+                        *current_bundle.recent_window,
+                        assistant_tc_msg,
+                        *tool_messages,
+                    ]
+                }
             )
             tools = None  # Force final textual response on second pass
 

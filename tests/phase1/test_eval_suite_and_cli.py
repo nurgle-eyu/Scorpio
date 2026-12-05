@@ -162,6 +162,8 @@ async def test_50_turn_4_persona_longrun_simulator_health() -> None:
 
 
 def test_cli_dream_and_eval_commands(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # Isolate CWD from any developer-local .env / config.yaml in repo root
+    monkeypatch.chdir(tmp_path)
     runner = CliRunner()
     data_dir = tmp_path / "companions"
     runs_dir = tmp_path / "runs"
@@ -204,7 +206,13 @@ def test_cli_dream_and_eval_commands(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     assert (run_dirs[0] / "blind" / "blind_eval_key.json").exists()
 
     # 3. Real eval mode refuses cleanly (exit code 2) when API keys are missing
-    for key in ("COMPANION_CHAT_API_KEY", "COMPANION_MEMORY_API_KEY"):
+    for key in (
+        "COMPANION_CHAT_API_KEY",
+        "COMPANION_MEMORY_API_KEY",
+        "COMPANION_WRITING_API_KEY",
+        "COMPANION_REAL_EVAL",
+        "COMPANION_REAL_EVAL_MAX_USD",
+    ):
         monkeypatch.delenv(key, raising=False)
     r_cred = runner.invoke(cli_app, ["eval", "check-credentials"])
     assert r_cred.exit_code == 2
