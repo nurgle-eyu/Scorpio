@@ -59,6 +59,11 @@ def init_companion(
     from_card: Path | None = typer.Option(
         None, "--from-card", help="Optional CCv2/CCv3 (.png/.json/.charx) card to import."
     ),
+    from_template: str | None = typer.Option(
+        None,
+        "--from-template",
+        help="Optional example template name (e.g. daily_companion or novel_partner).",
+    ),
     config_path: Path | None = typer.Option(
         None, "--config", "-c", help="Path to config.yaml."
     ),
@@ -69,7 +74,7 @@ def init_companion(
         False, "--overwrite", help="Overwrite existing template files."
     ),
 ) -> None:
-    """Initialize a new Portable Soul Bundle directory or import from a CCv2/CCv3 card."""
+    """Initialize a new Portable Soul Bundle directory, from template, or from a CCv2/CCv3 card."""
     cfg = load_config(config_path)
     if data_dir is not None:
         cfg.data_dir = data_dir
@@ -102,6 +107,26 @@ def init_companion(
             f"Initialized companion '{res.companion_id}' from {from_card.name} "
             f"(spec={res.spec}, lore={res.lore_entries_count})"
         )
+        return
+
+    if from_template is not None:
+        candidates = [
+            cfg.data_dir / "examples" / from_template,
+            Path(__file__).resolve().parents[2] / "companions" / "examples" / from_template,
+            Path.cwd() / "companions" / "examples" / from_template,
+        ]
+        tpl_dir = next((c for c in candidates if (c / "SOUL.md").is_file()), None)
+        if tpl_dir is None:
+            typer.echo(f"Example template not found: {from_template}", err=True)
+            raise typer.Exit(code=1)
+        try:
+            root = bundle.init_from_template(name, tpl_dir, overwrite=overwrite)
+        except (FileExistsError, FileNotFoundError, ValueError) as exc:
+            typer.echo(f"Template init failed: {exc}", err=True)
+            raise typer.Exit(code=1) from None
+        engine = LocalMemoryEngine(cfg, bundle_manager=bundle)
+        engine.get_store(name)
+        typer.echo(f"Initialized companion '{name}' from template '{from_template}' at {root}")
         return
 
     root = bundle.init_companion(name, display_name=display_name, overwrite=overwrite)
@@ -263,6 +288,8 @@ def serve_cli(
         raise typer.Exit(code=1) from None
 
     fastapi_app = create_app(cfg)
+    if fastapi_app.state.web_dir is not None:
+        typer.echo(f"Web Debug Console available at: http://{bind_host}:{cfg.server.port}/")
     if fastapi_app.state.auth_registry.ephemeral_owner_token is not None:
         typer.echo(
             "No COMPANION_SERVER_TOKEN configured; generated an ephemeral owner token for this "

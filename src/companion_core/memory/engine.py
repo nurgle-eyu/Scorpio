@@ -469,6 +469,89 @@ class LocalMemoryEngine:
                 )
             return ok
 
+    async def supersede_memory(
+        self,
+        companion_id: str,
+        memory_id: str,
+        *,
+        new_content: str,
+        new_persona_note: str | None = None,
+        reason: str = "user_manual_edit",
+    ) -> MemoryItemRecord | None:
+        """Append-Only edit: supersede an existing memory item with updated content."""
+        cleaned = new_content.strip()
+        if not cleaned:
+            raise ValueError("Updated memory content cannot be empty.")
+
+        async with self._get_lock(companion_id):
+            store = self.get_store(companion_id)
+            tokenizer = self.get_tokenizer(companion_id)
+            existing = await asyncio.to_thread(store.get_memory_item, memory_id)
+            if existing is None:
+                return None
+
+            now_iso = self.clock.now_iso(companion_id)
+            new_id = f"mem_{uuid.uuid4().hex[:12]}"
+            persona_note = (
+                new_persona_note
+                if new_persona_note is not None
+                else existing.persona_note
+            )
+            if not self.config.memory.persona_note_enabled:
+                persona_note = None
+            segmented = tokenizer.segment_for_index(f"{cleaned} {persona_note or ''}".strip())
+
+            replacement = MemoryItemRecord(
+                id=new_id,
+                scope=existing.scope,
+                category=existing.category,
+                content=cleaned,
+                persona_note=persona_note,
+                segmented_text=segmented,
+                clarity_level=existing.clarity_level,
+                confidence=existing.confidence,
+                emotional_salience=existing.emotional_salience,
+                status="active",
+                source_turn_ids=list(existing.source_turn_ids),
+                event_time=existing.event_time,
+                recorded_at=now_iso,
+            )
+
+            emb_vec: list[float] | None = None
+            if store.vec_enabled:
+                vecs = await self._try_embed([cleaned])
+                if vecs:
+                    emb_vec = vecs[0]
+
+            await asyncio.to_thread(store.insert_memory_item, replacement, embedding=emb_vec)
+            await asyncio.to_thread(
+                store.invalidate_memory_item,
+                memory_id,
+                status="superseded",
+                valid_until=now_iso,
+                superseded_by=new_id,
+            )
+            await asyncio.to_thread(
+                self.bundle.append_archive_record,
+                companion_id,
+                "memory_items",
+                {"op": "upsert", "item": replacement.model_dump()},
+            )
+            await asyncio.to_thread(
+                self.bundle.append_archive_record,
+                companion_id,
+                "memory_items",
+                {
+                    "op": "invalidate",
+                    "memory_id": memory_id,
+                    "status": "superseded",
+                    "valid_until": now_iso,
+                    "superseded_by": new_id,
+                    "reason": reason,
+                },
+            )
+            return replacement
+
     def should_pre_compaction_flush(self, current_tokens: int) -> bool:
         """Return True when context token usage approaches the pre-compaction threshold."""
         if not self.config.memory.pre_compaction_flush:

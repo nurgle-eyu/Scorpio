@@ -35,6 +35,7 @@ class CreateCompanionRequest(BaseModel):
     soul_md: str | None = None
     user_md: str | None = None
     voice_anchors_md: str | None = None
+    template: str | None = None
     overwrite: bool = False
     # Conversational guided creation mode fields
     conversational_action: Literal["start", "advance", "confirm"] | None = None
@@ -64,6 +65,12 @@ class RetractRequest(BaseModel):
     reason: str = "user_manual_retract"
 
 
+class MemoryEditRequest(BaseModel):
+    content: str
+    persona_note: str | None = None
+    reason: str = "user_manual_edit"
+
+
 class TimeTravelRequest(BaseModel):
     offset_seconds: float | None = None
     fixed_time: str | None = None
@@ -83,6 +90,14 @@ def _require_companion_exists(runtime: CompanionServerRuntime, companion_id: str
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Companion '{companion_id}' not found.",
         )
+
+
+@router.get("/templates")
+async def list_templates(request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    authenticate_http_request(request, registry, required_scopes=("chat", "admin", "debug"))
+    return {"templates": runtime.list_example_templates()}
 
 
 @router.get("/companions")
@@ -165,6 +180,19 @@ async def create_companion(body: CreateCompanionRequest, request: Request) -> di
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Companion '{valid_id}' already exists.",
         )
+    if body.template:
+        tpl_id = _validate_id_or_400(body.template, "template")
+        examples_root = runtime.resolve_examples_root()
+        if examples_root is None or not (examples_root / tpl_id / "SOUL.md").is_file():
+            raise HTTPException(status_code=404, detail=f"Template '{tpl_id}' not found.")
+        runtime.bundle.init_from_template(
+            valid_id,
+            examples_root / tpl_id,
+            overwrite=body.overwrite,
+        )
+        runtime.memory.get_store(valid_id)
+        return {"companion_id": valid_id, "status": "created", "template": tpl_id}
+
     runtime.bundle.init_companion(
         valid_id,
         display_name=body.display_name,
@@ -175,6 +203,27 @@ async def create_companion(body: CreateCompanionRequest, request: Request) -> di
     )
     runtime.memory.get_store(valid_id)
     return {"companion_id": valid_id, "status": "created"}
+
+
+@router.get("/companions/{companion_id}/config")
+async def get_companion_config(companion_id: str, request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin", "debug"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    return {
+        "companion_id": valid_id,
+        "features": runtime.config.features.model_dump(),
+        "memory": {
+            "strategy": runtime.config.memory.strategy,
+            "recall_mode": runtime.config.memory.recall_mode,
+            "persona_note_enabled": runtime.config.memory.persona_note_enabled,
+            "memory_md_max_lines": runtime.config.memory.memory_md_max_lines,
+        },
+    }
 
 
 @router.patch("/companions/{companion_id}/config")
@@ -463,6 +512,41 @@ async def retract_memory(
     return {"companion_id": valid_id, "memory_id": mem_id, "retracted": True}
 
 
+@router.put("/companions/{companion_id}/memories/{mem_id}")
+async def edit_memory(
+    companion_id: str,
+    mem_id: str,
+    body: MemoryEditRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Append-Only edit of a memory item: supersedes old item and records new active item."""
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin",), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+
+    try:
+        updated = await runtime.memory.supersede_memory(
+            valid_id,
+            mem_id,
+            new_content=body.content,
+            new_persona_note=body.persona_note,
+            reason=body.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Memory '{mem_id}' not found.")
+    return {
+        "companion_id": valid_id,
+        "superseded_memory_id": mem_id,
+        "memory": updated.model_dump(),
+    }
+
+
 @router.get("/companions/{companion_id}/state")
 async def get_companion_state(companion_id: str, request: Request) -> dict[str, Any]:
     registry: AuthRegistry = request.app.state.auth_registry
@@ -479,6 +563,15 @@ async def get_companion_state(companion_id: str, request: Request) -> dict[str, 
         "companion_id": valid_id,
         "state": state.model_dump(),
         "history_count": len(versions),
+        "versions": [
+            {
+                "version": v.get("version"),
+                "reason": v.get("reason"),
+                "created_at": v.get("created_at"),
+                "trigger_turn_id": v.get("trigger_turn_id"),
+            }
+            for v in versions[-30:]
+        ],
     }
 
 
@@ -501,6 +594,21 @@ async def rollback_companion_state(
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"companion_id": valid_id, "state": restored.model_dump()}
+
+
+@router.get("/companions/{companion_id}/workspaces")
+async def list_workspaces(companion_id: str, request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin", "debug"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    return {
+        "companion_id": valid_id,
+        "workspaces": runtime.bundle.list_workspaces(valid_id),
+    }
 
 
 @router.get("/companions/{companion_id}/workspaces/{ws_id}/docs/{name}")
@@ -548,6 +656,18 @@ async def write_workspace_doc(
     except SandboxViolationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"companion_id": valid_id, "workspace_id": valid_ws, "name": name, "saved": True}
+
+
+@router.get("/companions/{companion_id}/debug/time")
+async def get_debug_time(companion_id: str, request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("debug",), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    return {"companion_id": valid_id, "current_time": runtime.clock.now_iso(valid_id)}
 
 
 @router.post("/companions/{companion_id}/debug/time-travel")
@@ -608,6 +728,22 @@ async def maintenance_rebuild_index(companion_id: str, request: Request) -> dict
     return {"companion_id": valid_id, "report": report.model_dump()}
 
 
+@router.get("/companions/{companion_id}/traces")
+async def list_turn_traces(
+    companion_id: str,
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("debug",), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    return {"companion_id": valid_id, "traces": runtime.list_traces(valid_id, limit=limit)}
+
+
 @router.get("/companions/{companion_id}/traces/{turn_id}")
 async def get_turn_trace(companion_id: str, turn_id: str, request: Request) -> dict[str, Any]:
     registry: AuthRegistry = request.app.state.auth_registry
@@ -621,4 +757,21 @@ async def get_turn_trace(companion_id: str, turn_id: str, request: Request) -> d
     trace = runtime.get_trace(valid_id, turn_id)
     if trace is None:
         raise HTTPException(status_code=404, detail=f"Trace '{turn_id}' not found.")
-    return {"companion_id": valid_id, "trace": trace}
+
+    enriched = dict(trace)
+    receipt = trace.get("commit_receipt") or {}
+    mem_ids = list(receipt.get("committed_memory_ids") or []) + list(
+        receipt.get("conflict_memory_ids") or []
+    )
+    if mem_ids:
+        store = runtime.memory.get_store(valid_id)
+        resolved = []
+        for mid in mem_ids:
+            item = await asyncio.to_thread(store.get_memory_item, mid)
+            if item is not None:
+                resolved.append(item.model_dump())
+        enriched["committed_memories"] = resolved
+    else:
+        enriched["committed_memories"] = []
+
+    return {"companion_id": valid_id, "trace": enriched}

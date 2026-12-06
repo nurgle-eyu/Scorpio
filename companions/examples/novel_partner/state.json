@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "mood": "calm",
+  "emotion_basis": "",
+  "active_promises": [],
+  "open_conflicts": [],
+  "relationship_stage": "acquaintance",
+  "trust_score": 0.5,
+  "friction_cooldown_turns": 0,
+  "last_interaction_at": null
+}

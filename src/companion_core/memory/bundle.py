@@ -144,6 +144,69 @@ class SoulBundleManager:
                 result.append(entry.name)
         return result
 
+    def list_workspaces(self, companion_id: str) -> list[dict[str, Any]]:
+        """List all isolated workspaces and their document filenames for a companion."""
+        ws_root = self.resolve_companion_file(companion_id, "workspace")
+        if not ws_root.exists():
+            return []
+        workspaces: list[dict[str, Any]] = []
+        for entry in sorted(ws_root.iterdir()):
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+            docs = sorted(
+                f.name
+                for f in entry.iterdir()
+                if f.is_file()
+                and not f.is_symlink()
+                and f.suffix.lower() in {".md", ".txt", ".json"}
+            )
+            workspaces.append({"workspace_id": entry.name, "docs": docs})
+        return workspaces
+
+    def init_from_template(
+        self,
+        companion_id: str,
+        template_dir: Path,
+        *,
+        overwrite: bool = False,
+    ) -> Path:
+        """Instantiate a companion from a sanitized local example template directory."""
+        template_root = Path(template_dir).resolve()
+        if not template_root.is_dir() or not (template_root / "SOUL.md").is_file():
+            raise FileNotFoundError(f"Template directory is missing SOUL.md: {template_root}")
+
+        root = self.companion_root(companion_id)
+        if root.exists() and (root / "SOUL.md").exists() and not overwrite:
+            raise FileExistsError(f"Companion '{companion_id}' already exists.")
+
+        (root / "skills").mkdir(parents=True, exist_ok=True)
+        (root / "memory" / "journal").mkdir(parents=True, exist_ok=True)
+        (root / "memory" / "archive").mkdir(parents=True, exist_ok=True)
+        (root / "workspace").mkdir(parents=True, exist_ok=True)
+
+        skip_names = {"index.sqlite", "index.sqlite-wal", "index.sqlite-shm", "traces.jsonl"}
+        for src in sorted(template_root.rglob("*")):
+            if src.is_symlink():
+                continue
+            rel = src.relative_to(template_root)
+            if any(part in skip_names or part.endswith(".sqlite") for part in rel.parts):
+                continue
+            dst = resolve_sandboxed_path(root, *rel.parts)
+            if src.is_dir():
+                dst.mkdir(parents=True, exist_ok=True)
+            elif src.is_file():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(src.read_bytes())
+
+        # Ensure standard skeleton files exist even if template omitted optional ones
+        if not (root / "memory" / "MEMORY.md").exists():
+            (root / "memory" / "MEMORY.md").write_text(_DEFAULT_MEMORY_MD, encoding="utf-8")
+        if not (root / "state.json").exists():
+            (root / "state.json").write_text(
+                CompanionState().model_dump_json(indent=2), encoding="utf-8"
+            )
+        return root
+
     def read_text(self, companion_id: str, relative_path: str) -> str:
         path = self.resolve_companion_file(companion_id, relative_path)
         if not path.exists():

@@ -8,6 +8,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from companion_core.character.creator import ConversationalCharacterCreator
@@ -91,6 +92,33 @@ class CompanionServerRuntime:
         self._last_turn_time: dict[str, str] = {}
         # In-memory trace cache backed by companion-local traces.jsonl (stripped on export)
         self._traces: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def resolve_examples_root(self) -> Path | None:
+        """Locate the sanitized example companion templates directory."""
+        candidates = [
+            self.bundle.data_dir / "examples",
+            Path(__file__).resolve().parents[3] / "companions" / "examples",
+            Path.cwd() / "companions" / "examples",
+        ]
+        for candidate in candidates:
+            if candidate.is_dir():
+                return candidate.resolve()
+        return None
+
+    def list_example_templates(self) -> list[dict[str, str]]:
+        root = self.resolve_examples_root()
+        if root is None:
+            return []
+        templates: list[dict[str, str]] = []
+        for entry in sorted(root.iterdir()):
+            if entry.is_dir() and not entry.is_symlink() and (entry / "SOUL.md").is_file():
+                first_line = ""
+                for line in (entry / "SOUL.md").read_text(encoding="utf-8").splitlines():
+                    if line.strip():
+                        first_line = line.strip().lstrip("# ").strip()
+                        break
+                templates.append({"template_id": entry.name, "title": first_line or entry.name})
+        return templates
 
     def _get_session_lock(self, key: str) -> asyncio.Lock:
         lock = self._session_locks.get(key)
@@ -226,6 +254,47 @@ class CompanionServerRuntime:
                 self._traces[(companion_id, turn_id)] = parsed
                 return parsed
         return None
+
+    def list_traces(self, companion_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Return newest-first lightweight trace summaries for the Context X-Ray sidebar."""
+        trace_path = self.bundle.resolve_companion_file(companion_id, "memory", "traces.jsonl")
+        summaries: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        if trace_path.exists():
+            lines = trace_path.read_text(encoding="utf-8").splitlines()
+            for raw in reversed(lines):
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    parsed = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                tid = str(parsed.get("turn_id") or "")
+                if not tid or tid in seen_ids:
+                    continue
+                seen_ids.add(tid)
+                receipt = parsed.get("commit_receipt") or {}
+                summaries.append(
+                    {
+                        "turn_id": tid,
+                        "timestamp": parsed.get("timestamp"),
+                        "mode": parsed.get("mode"),
+                        "scope": parsed.get("scope"),
+                        "latency_ms": parsed.get("latency_ms"),
+                        "crisis_triggered": bool(parsed.get("crisis_triggered", False)),
+                        "llm_usage": parsed.get("llm_usage") or {},
+                        "recalled_count": len(parsed.get("recalled_memories") or []),
+                        "committed_count": len(receipt.get("committed_memory_ids") or []),
+                        "conflict_count": len(receipt.get("conflict_memory_ids") or []),
+                        "anti_junk_blocked": bool(receipt.get("anti_junk_blocked", False)),
+                    }
+                )
+                if len(summaries) >= limit:
+                    break
+        return summaries
 
     def set_time_travel(
         self,

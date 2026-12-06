@@ -1,0 +1,40 @@
+{
+  "name": "Demo Story Worldbook",
+  "entries": [
+    {
+      "entry_id": "lore_city_tone",
+      "title": "雾港市基调（常驻）",
+      "content": "故事发生在多雨的沿海旧城「雾港市」，霓虹与老码头并存，整体气质克制、带一点冷色调悬疑感。",
+      "constant": true,
+      "keys": [],
+      "enabled": true,
+      "priority": 100,
+      "insertion_order": 10,
+      "position": "before_char"
+    },
+    {
+      "entry_id": "lore_clocktower",
+      "title": "旧钟楼档案室",
+      "content": "旧钟楼三层藏着二十年前港务局未公开的失踪卷宗，只有持有铜钥匙的守夜人知道暗门位置。",
+      "constant": false,
+      "keys": ["钟楼", "卷宗", "守夜人"],
+      "enabled": true,
+      "priority": 90,
+      "insertion_order": 20,
+      "position": "after_char"
+    },
+    {
+      "entry_id": "lore_radio_signal",
+      "title": "凌晨短波暗号",
+      "content": "每逢暴雨夜凌晨两点，雾港旧电台频段 94.7 会短暂响起三短一长的摩尔斯电码，指向当年沉船坐标。",
+      "constant": false,
+      "selective": true,
+      "keys": ["电台", "短波"],
+      "secondary_keys": ["暴雨", "凌晨", "94.7"],
+      "enabled": true,
+      "priority": 80,
+      "insertion_order": 30,
+      "position": "after_char"
+    }
+  ]
+}
