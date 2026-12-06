@@ -5,7 +5,7 @@
   "requested_execution_policy": "turbo",
   "stop_after_phase": "phase_4",
   "current_phase": "phase_4",
-  "overall_status": "running",
+  "overall_status": "all_completed",
   "phases": {
     "phase_0": {
       "title": "内核骨架、本地底座与 Mock 全链路闭环",
@@ -51,13 +51,13 @@
     },
     "phase_4": {
       "title": "开源生态扩展包与终态收尾（v0.2+）",
-      "status": "in_progress",
+      "status": "completed",
       "next_phase": null,
       "requires_real_api_keys": false,
-      "exit_gate_passed": false,
-      "commit_sha": null,
+      "exit_gate_passed": true,
+      "commit_sha": "24b789e",
       "handoff_conversation_id": null
     }
   },
-  "last_updated": "2026-12-06T04:28:37.004551+00:00"
+  "last_updated": "2026-12-06T04:41:20+00:00"
 }

@@ -176,6 +176,24 @@
   - 交付内容：标准 `ChannelAdapter` 基类 + OneBot v11 / Telegram / Discord 适配器（带 Mock 联调测试）、生活 MCP Server 示例包（搜索/日程/本地模拟音乐共听）、可选外部记忆后端适配器骨架与契约测试（`Mem0BackendAdapter`, `LettaBackendAdapter`）、流式文本切句给 TTS 与 Live2D/Open-LLM-VTuber 情绪标签事件桥接协议 + 离线主动触发调度器接口（默认关闭）。
   - **终态停机铁律**：Phase 4 验收全绿并写入 `docs/reports/FINAL_DELIVERY_SUMMARY.md` 后，将 `docs/PHASE_STATE.json` 置为 `all_completed`，**严禁再调用 `CreateConversation`**。
 
+## Phase 4：开源生态扩展包与终态收尾（v0.2+）
+
+- **完成时间**：2026-12-06T12:41:20+08:00
+- **核心交付物与关键路径**：
+  - **热插拔总控与安全配置**：`src/companion_core/extensions/{__init__,config,registry}.py`（`ExtensionsConfig` 全部插件默认 `enabled=False`，`ExtensionRegistry` 支持逐项热开关与无报错卸载回退，严禁 YAML 明文密钥及个人微信逆向协议）。
+  - **IM 通道适配器包**：`src/companion_core/extensions/channels/{__init__,base,onebot,telegram,discord,wecom}.py`（`ChannelAdapter` 基类、`ChannelDispatcher`、`create_channel_webhook_router()`；支持 `OneBotV11Adapter`、`TelegramAdapter`、`DiscordAdapter` 与合规企微 `WeComWebhookAdapter`，含入站验签、防自循环、`session_id` 隔离与异常 URL 密钥脱敏）。
+  - **生活 MCP Server 示例包**：`examples/mcp_servers/{__init__,common,web_search_server,calendar_reminder_server,music_together_server}.py`（标准 JSON-RPC 2.0 MCP 服务，内置 SSRF 守卫、HITL 确认、写作/RP 模式禁用现实工具及 G1 真伪校验证据）。
+  - **可选外部记忆后端适配器**：`src/companion_core/extensions/memory_adapters.py`（`Mem0BackendAdapter` 与 `LettaBackendAdapter` 严格实现 `MemoryBackend` Protocol，支持 `HTTP*Transport` 与 `InMemory*Transport`，保持本地热层真相源、G2 作用域分区与 G3 Append-Only 撤回不回魂）。
+  - **多模态与主动触发桥接**：`src/companion_core/extensions/{multimodal,proactive}.py`（`StreamingTTSSentenceChunker`、`Live2DEmotionBridge`、`OpenLLMVTuberEvent`、`MultimodalBridgeMiddleware` 与默认关闭的 `ProactiveTriggerScheduler`，遵守 `VirtualClock`、跨午夜免打扰、冷却限制与 G5 危机安全表情锁定）。
+  - **扩展文档与终态报告**：`docs/plugins/{README,im_channels,lifestyle_mcp_servers,external_memory,multimodal_proactive}.md`、`docs/reports/FINAL_DELIVERY_SUMMARY.md`。
+  - **Phase 4 验收测试套件**：`tests/phase4/{test_channel_adapters,test_lifestyle_mcp_servers,test_external_memory_adapters,test_multimodal_and_proactive,test_extension_registry_and_hotplug}.py`。
+- **实际运行验证结果**：
+  - `uv run ruff check . examples/`：All checks passed!（0 错误）
+  - `uv run pytest -v`：**79 passed in 91.16s**（Phase 0 16 项 + Phase 1 26 项 + Phase 2 15 项 + Phase 3 6 项 + Phase 4 16 项，0 失败，0 跳过）
+  - 禁用全部插件后核心内核零报错运行，单插件独立热插拔全部通过。
+- **终态停机**：
+  - 已将 `docs/PHASE_STATE.json` 置为 `overall_status: "all_completed"`（`commit_sha: "24b789e"`），自动开发链正式收口，未调用 `CreateConversation`。
+
 
 
 
