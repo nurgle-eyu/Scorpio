@@ -150,6 +150,33 @@
   - 后端 REST/WebSocket/X-Ray Trace/Time-Travel/Dream 接口与鉴权边界已全部就绪，Phase 3 静态 Web 调试台（`web/`）直接挂载到 `create_app()` 随 `uv run companion serve` 一键提供，严禁引入需要用户另起 Node 服务的前端启动链。
   - 注意 Phase 3 强制准出要求：同步路径 P95 <= 80ms、通过真实调试台入口回归未授权读取 Context X-Ray / 编辑记忆 / 触发 Dream 与跨源连接均被拒绝、提供 2 个高质量开源示例伴侣模板与完整中英文文档、生成 `docs/reports/v0.1_release_checklist.md`。
 
+## Phase 3：极简 Web 调试台、长程压测与 v0.1.0 开源发布准备
+
+- **完成时间**：2026-12-06T12:25:00+08:00
+- **核心交付物与关键路径**：
+  - **静态单页 Web 调试台（零 Node 运行时依赖，随 `uv run companion serve` 直接挂载）**：
+    - `web/index.html`、`web/styles.css`、`web/app.js`（多气泡实时 WebSocket 聊天、陪伴/RP/写作模式切换、连发防抖提示、打断与 HITL 工具确认、Context X-Ray 透视面板含四段缓存/冷召回/后台记忆驳回与 Append-Only 编辑、`SOUL.md`/`USER.md`/`MEMORY.md`（180 行指示）与隔离 `workspace` 可视化编辑、一键 `Auto Dream` & `Rebuild Index`、Time-Travel 时间快进器 `+3h/+1d/+3d/凌晨2点/重置`、状态快照版本回滚与正交功能开关）；
+    - `src/companion_core/server/app.py`（`resolve_web_dir` 静态挂载 `/` 与 `/web`）、`routes_api.py`（补齐带完整鉴权边界的 `/templates`、`/config`、`/traces`、Append-Only `PUT /memories/{mem_id}`、`/workspaces`、`/debug/time` 与 state 版本摘要）、`runtime.py`、`memory/engine.py`（`supersede_memory` Append-Only 修订）、`memory/bundle.py`（`list_workspaces`、`init_from_template`）、`cli.py`（`companion init --from-template` 与调试台 URL 提示）。
+  - **2 套脱敏开源示例伴侣模板**：
+    - `companions/examples/daily_companion/`（林晚 — 日常情感陪伴模板，含精调 `SOUL.md`、`USER.md` 占位、`skills/voice_anchors.md`、`skills/daily_pacing.md`、`memory/MEMORY.md`、`character.json`、`state.json`）；
+    - `companions/examples/novel_partner/`（沈砚 — 小说与剧情共创模板，含 `lorebook.json` 示范世界书与物理隔离 `workspace/demo_story/{canon_sheet.md,ch01_draft.md}`）。
+  - **完整开源发布文档与 `v0.1.0` 对齐**：
+    - `pyproject.toml`、`src/companion_core/__init__.py`（版本号对齐 `0.1.0`）、`LICENSE`（MIT）、`.env.example`、`README.md`、`README_EN.md`；
+    - `docs/quickstart.md`、`docs/client_integration.md`（SillyTavern / Open WebUI / OpenAI SDK / WS）、`docs/plugins_and_middleware.md`、`docs/eval_reproduction.md`、`docs/reports/v0.1_release_checklist.md`。
+  - **Phase 3 验收测试套件**：
+    - `tests/phase3/test_web_debug_console_and_security.py`、`tests/phase3/test_templates_and_quickstart.py`、`tests/phase3/test_performance_and_longrun_p1.py`。
+- **实际运行验证结果**：
+  - `uv run ruff check .`：All checks passed!（0 错误）
+  - `uv run pytest -v`：**63 passed in 89.00s**（Phase 0 16 项 + Phase 1 26 项 + Phase 2 15 项 + Phase 3 6 项，0 失败，0 跳过）
+  - **本地同步路径性能基准**（60 条记忆 + 关联边 + Lorebook + 4 段装配，n=50）：**P50=32.16ms / P95=43.64ms / P99=46.51ms**（远低于 `<= 80ms` 门禁）
+  - **4 画像 × 100 轮（400 轮）闭环压测（20 次 Flush + 18 次 Auto Dream）**：`MEMORY.md` 最大 23 行（`<=180`）、过期相对日期 `0.00%`（`<=2%`）、Anti-Junk `100.0%`（`>=85%`）、AI 味 `0.0%`（`<=5%`）、5 轮复读 `0.0%`（`<=10%`）、G2 污染 `0`、G3 复活 `0`、段 1/2 缓存稳定 `100.0%`
+  - **真实 Web 调试台安全与开箱核验**：未授权读 X-Ray / 改记忆 / 触发 Dream / Time-Travel 均 401，越权 Scope / 跨伴侣 403，恶意 Origin HTTP 403 / WS 1008；隔离临时目录实测 `companion init --from-template` + `companion serve` < 10s 就绪，静态页、`/healthz`、`/v1/models`、`/api/v1/companions` 全可达。
+- **下一阶段（Phase 4）重点提醒**：
+  - Phase 4 为**最后一站（v0.2+ 开源生态扩展包与终态收尾）**，严禁破坏 v0.1 核心内核接口兼容性，严禁接入违规微信个人号逆向协议。
+  - 交付内容：标准 `ChannelAdapter` 基类 + OneBot v11 / Telegram / Discord 适配器（带 Mock 联调测试）、生活 MCP Server 示例包（搜索/日程/本地模拟音乐共听）、可选外部记忆后端适配器骨架与契约测试（`Mem0BackendAdapter`, `LettaBackendAdapter`）、流式文本切句给 TTS 与 Live2D/Open-LLM-VTuber 情绪标签事件桥接协议 + 离线主动触发调度器接口（默认关闭）。
+  - **终态停机铁律**：Phase 4 验收全绿并写入 `docs/reports/FINAL_DELIVERY_SUMMARY.md` 后，将 `docs/PHASE_STATE.json` 置为 `all_completed`，**严禁再调用 `CreateConversation`**。
+
+
 
 
 
