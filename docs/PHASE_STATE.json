@@ -4,8 +4,8 @@
   "auto_handoff_enabled": true,
   "requested_execution_policy": "turbo",
   "stop_after_phase": "phase_4",
-  "current_phase": "phase_3",
-  "overall_status": "handoff_pending",
+  "current_phase": "phase_4",
+  "overall_status": "running",
   "phases": {
     "phase_0": {
       "title": "内核骨架、本地底座与 Mock 全链路闭环",
@@ -46,11 +46,12 @@
       "exit_gate_passed": true,
       "commit_sha": "f9fad1b",
       "handoff_conversation_id": "86c5e0a0-4a88-4a51-a9cb-a01a4867cfe3",
-      "handoff_token": "5d698fc479be49c4954d358440bb2967"
+      "handoff_token": "5d698fc479be49c4954d358440bb2967",
+      "confirmed_next_policy": "turbo"
     },
     "phase_4": {
       "title": "开源生态扩展包与终态收尾（v0.2+）",
-      "status": "pending",
+      "status": "in_progress",
       "next_phase": null,
       "requires_real_api_keys": false,
       "exit_gate_passed": false,
@@ -58,5 +59,5 @@
       "handoff_conversation_id": null
     }
   },
-  "last_updated": "2026-12-06T04:26:59.577966+00:00"
+  "last_updated": "2026-12-06T04:28:37.004551+00:00"
 }
