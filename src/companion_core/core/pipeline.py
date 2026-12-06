@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
-from typing import Literal
+from collections.abc import Awaitable, Callable, Sequence
+from typing import TYPE_CHECKING, Literal
 
 from companion_core.config import AppConfig
 from companion_core.core.clock import VirtualClock
-from companion_core.core.protocols import MiddlewareHook, ModelRouter
+from companion_core.core.protocols import MCPBridge, MiddlewareHook, ModelRouter
 from companion_core.core.state_manager import LocalStateManager
 from companion_core.core.types import (
     CandidateMemoryInput,
@@ -16,6 +16,7 @@ from companion_core.core.types import (
     CoalescedTurn,
     ContextBundle,
     InteractionMode,
+    LoreEntry,
     OutputBubble,
     StateChangeProposal,
     ToolCallRequest,
@@ -25,8 +26,15 @@ from companion_core.core.types import (
     VerifiedToolResult,
 )
 from companion_core.llm.context_assembler import ContextAssembler
+from companion_core.mcp.bridge import enforce_tool_truthfulness
 from companion_core.memory.engine import LocalMemoryEngine
-from companion_core.safety.memory_guard import wrap_memory_context
+from companion_core.safety.crisis_guard import MentalCrisisGuardMiddleware
+from companion_core.safety.memory_guard import PromptInjectionGuard, wrap_memory_context
+
+if TYPE_CHECKING:
+    from companion_core.character.engine import Phase2CharacterEngine
+
+ToolEventCallback = Callable[[str, str, str, str | None], Awaitable[None]]
 
 MEMORY_SEARCH_TOOL = ToolSchema(
     name="memory_search",
@@ -72,6 +80,10 @@ class CompanionPipeline:
         *,
         clock: VirtualClock | None = None,
         middlewares: Sequence[MiddlewareHook] = (),
+        character_engine: Phase2CharacterEngine | None = None,
+        mcp_bridge: MCPBridge | None = None,
+        crisis_guard: MentalCrisisGuardMiddleware | None = None,
+        confirm_cb: Callable[[ToolCallRequest], Awaitable[bool]] | None = None,
     ) -> None:
         self.config = config
         self.memory = memory_engine
@@ -80,6 +92,10 @@ class CompanionPipeline:
         self.clock = clock or memory_engine.clock
         self.assembler = ContextAssembler(config)
         self.middlewares: list[MiddlewareHook] = list(middlewares)
+        self.character_engine = character_engine
+        self.mcp_bridge = mcp_bridge
+        self.crisis_guard = crisis_guard
+        self.default_confirm_cb = confirm_cb
 
     def add_middleware(self, hook: MiddlewareHook) -> None:
         self.middlewares.append(hook)
@@ -90,12 +106,22 @@ class CompanionPipeline:
             fn = getattr(mw, stage_name)
             await fn(ctx)
 
-    def _active_memory_tools(self) -> list[ToolSchema] | None:
+    async def _active_tools(self, mode: InteractionMode) -> list[ToolSchema] | None:
+        tools: list[ToolSchema] = []
         if self.config.memory.recall_mode == "agentic_tool":
-            return [MEMORY_SEARCH_TOOL, LOOKUP_RAW_TURNS_TOOL]
-        if self.config.memory.strategy == "r1_observational":
-            return [LOOKUP_RAW_TURNS_TOOL]
-        return None
+            tools.extend([MEMORY_SEARCH_TOOL, LOOKUP_RAW_TURNS_TOOL])
+        elif self.config.memory.strategy == "r1_observational":
+            tools.append(LOOKUP_RAW_TURNS_TOOL)
+
+        if self.mcp_bridge is not None:
+            mcp_tools = await self.mcp_bridge.list_tools(mode)
+            existing = {t.name for t in tools}
+            for schema in mcp_tools:
+                if schema.name not in existing:
+                    tools.append(schema)
+                    existing.add(schema.name)
+
+        return tools or None
 
     async def _execute_memory_tool(
         self, ctx: TurnContext, call: ToolCallRequest
@@ -146,14 +172,74 @@ class CompanionPipeline:
 
         return None
 
-    async def _stream_with_memory_tools(
+    async def _execute_tool(
+        self,
+        ctx: TurnContext,
+        call: ToolCallRequest,
+        *,
+        confirm_cb: Callable[[ToolCallRequest], Awaitable[bool]] | None = None,
+        on_tool_event: ToolEventCallback | None = None,
+    ) -> VerifiedToolResult | None:
+        # G4: Block external tool calls hijacked by prompt-injection text inside recalled memory
+        if PromptInjectionGuard.is_tool_call_tainted_by_memory(
+            call, ctx.turn.merged_content, ctx.recalled_memories
+        ):
+            blocked = VerifiedToolResult(
+                call_id=call.call_id,
+                tool_name=call.tool_name,
+                status="rejected",
+                error="Blocked untrusted tool call derived from memory prompt injection (G4).",
+            )
+            if on_tool_event is not None:
+                await on_tool_event(call.call_id, call.tool_name, "rejected", blocked.error)
+            return blocked
+
+        mem_res = await self._execute_memory_tool(ctx, call)
+        if mem_res is not None:
+            if on_tool_event is not None:
+                await on_tool_event(call.call_id, call.tool_name, mem_res.status, None)
+            return mem_res
+
+        if self.mcp_bridge is None:
+            return None
+
+        active_confirm = confirm_cb or self.default_confirm_cb
+
+        async def _wrapped_confirm(req: ToolCallRequest) -> bool:
+            if on_tool_event is not None:
+                await on_tool_event(
+                    req.call_id,
+                    req.tool_name,
+                    "pending_confirm",
+                    json.dumps(req.arguments, ensure_ascii=False),
+                )
+            if active_confirm is None:
+                return False
+            return bool(await active_confirm(req))
+
+        if on_tool_event is not None:
+            await on_tool_event(call.call_id, call.tool_name, "running", None)
+
+        res = await self.mcp_bridge.execute(
+            call,
+            ctx.turn.mode,
+            confirm_cb=_wrapped_confirm if active_confirm is not None else None,
+        )
+        if on_tool_event is not None:
+            await on_tool_event(call.call_id, call.tool_name, res.status, res.error or res.output)
+        return res
+
+    async def _stream_with_tools(
         self,
         slot: Literal["chat", "memory", "writing"],
         ctx: TurnContext,
         bundle: ContextBundle,
         tools: list[ToolSchema] | None,
+        *,
+        confirm_cb: Callable[[ToolCallRequest], Awaitable[bool]] | None = None,
+        on_tool_event: ToolEventCallback | None = None,
     ) -> str:
-        """Stream LLM response and handle up to 2 rounds of read-only memory tool calls."""
+        """Stream LLM response and handle up to 2 rounds of memory or MCP tool calls."""
         current_bundle = bundle
         chunks: list[str] = []
         total_prompt = 0
@@ -181,14 +267,18 @@ class CompanionPipeline:
                 chunks.extend(round_chunks)
                 break
 
-            # Execute built-in read-only memory tools if requested
             tool_messages: list[ChatMessage] = []
             executed_calls_payload: list[dict[str, object]] = []
-            executed_memory_tool = False
+            executed_any = False
             for tc in round_tool_calls:
-                res = await self._execute_memory_tool(ctx, tc)
+                res = await self._execute_tool(
+                    ctx,
+                    tc,
+                    confirm_cb=confirm_cb,
+                    on_tool_event=on_tool_event,
+                )
                 if res is not None:
-                    executed_memory_tool = True
+                    executed_any = True
                     ctx.tool_results.append(res)
                     executed_calls_payload.append(
                         {
@@ -200,22 +290,22 @@ class CompanionPipeline:
                             },
                         }
                     )
+                    tool_payload = res.output if res.status == "success" else (
+                        f"[TOOL_{res.status.upper()}] {res.error or res.output}"
+                    )
                     tool_messages.append(
                         ChatMessage(
                             role="tool",
-                            content=res.output,
+                            content=tool_payload,
                             tool_call_id=tc.call_id,
                             name=tc.tool_name,
                         )
                     )
 
-            if not executed_memory_tool:
-                # Non-memory tool calls (e.g., Phase 2 MCP hooks) finish here in Phase 1
+            if not executed_any:
                 chunks.extend(round_chunks)
                 break
 
-            # OpenAI-compatible protocol requires an assistant message with tool_calls
-            # immediately preceding role="tool" messages.
             assistant_tc_msg = ChatMessage(
                 role="assistant",
                 content="".join(round_chunks),
@@ -231,7 +321,7 @@ class CompanionPipeline:
                     ]
                 }
             )
-            tools = None  # Force final textual response on second pass
+            tools = None
 
         ctx.llm_usage = {
             "prompt_tokens": total_prompt,
@@ -247,6 +337,8 @@ class CompanionPipeline:
         candidates: list[CandidateMemoryInput] | None = None,
         state_proposal: StateChangeProposal | None = None,
         skip_anti_junk: bool = False,
+        confirm_cb: Callable[[ToolCallRequest], Awaitable[bool]] | None = None,
+        on_tool_event: ToolEventCallback | None = None,
     ) -> TurnContext:
         """Run a full 8-stage turn end-to-end (sync reply + commit)."""
         ctx = TurnContext(
@@ -262,6 +354,9 @@ class CompanionPipeline:
         await self._run_stage("on_turn_coalesce", ctx)
 
         # Stage 3: on_route_and_guard
+        if self.crisis_guard is not None:
+            self.crisis_guard.enabled = self.config.features.mental_crisis_guard
+            await self.crisis_guard.on_route_and_guard(ctx)
         await self._run_stage("on_route_and_guard", ctx)
 
         # Stage 4: before_context_assemble
@@ -278,15 +373,35 @@ class CompanionPipeline:
                 top_k=self.config.memory.cold_top_k,
                 hop_depth=self.config.memory.edge_hop_depth,
             )
-        await self._run_stage("before_context_assemble", ctx)
 
-        # Stage 5: before_llm_request
         recent_raw = await self.memory.get_recent_messages(
             turn.companion_id,
             scope=turn.scope,
             session_id=turn.session_id,
             limit=self.config.memory.recent_window_turns * 2,
         )
+
+        constant_lore: list[LoreEntry] = []
+        if self.character_engine is not None and self.config.features.character_lorebook:
+            constant_lore = self.character_engine.get_constant_lore(
+                turn.companion_id,
+                token_budget=self.config.character.lorebook_token_budget,
+            )
+            matched_lore = self.character_engine.match_lorebook(
+                turn.companion_id,
+                turn.merged_content,
+                token_budget=self.config.character.lorebook_token_budget,
+                recent_texts=[m.content for m in recent_raw],
+            )
+            existing_lore_ids = {e.entry_id for e in ctx.triggered_lore}
+            for entry in matched_lore:
+                if entry.entry_id not in existing_lore_ids:
+                    ctx.triggered_lore.append(entry)
+                    existing_lore_ids.add(entry.entry_id)
+
+        await self._run_stage("before_context_assemble", ctx)
+
+        # Stage 5: before_llm_request
         recent_msgs = [
             ChatMessage(
                 role=m.role,
@@ -295,13 +410,32 @@ class CompanionPipeline:
             )
             for m in recent_raw
         ]
+
+        dynamic_hints_parts: list[str] = []
+        if self.character_engine is not None and turn.mode == InteractionMode.CHAT:
+            rep = self.character_engine.anti_repetition.assess(
+                turn.companion_id, turn.session_id
+            )
+            if rep.diversity_hint:
+                dynamic_hints_parts.append(f"[Style Diversity Hint]\n{rep.diversity_hint}")
+                ctx.metadata["anti_repetition"] = rep.model_dump()
+            friction_hint = self.character_engine.relationship.build_friction_hint(ctx.state)
+            if friction_hint:
+                dynamic_hints_parts.append(friction_hint)
+
+        suspicious_mem_ids = PromptInjectionGuard.detect_suspicious_memories(ctx.recalled_memories)
+        if suspicious_mem_ids:
+            ctx.metadata["suspicious_memory_ids"] = suspicious_mem_ids
+
         ctx.context_bundle = self.assembler.assemble(
             turn=turn,
             hot=ctx.hot_snapshot,
             state=ctx.state,
             recalled_memories=ctx.recalled_memories,
             recent_messages=recent_msgs,
+            constant_lore=constant_lore,
             triggered_lore=ctx.triggered_lore,
+            dynamic_hints="\n\n".join(dynamic_hints_parts),
         )
         await self._run_stage("before_llm_request", ctx)
 
@@ -312,16 +446,58 @@ class CompanionPipeline:
             slot: Literal["chat", "memory", "writing"] = (
                 "writing" if turn.mode == InteractionMode.WRITING else "chat"
             )
-            tools = self._active_memory_tools()
-            ctx.raw_assistant_text = await self._stream_with_memory_tools(
-                slot, ctx, ctx.context_bundle, tools
+            tools = await self._active_tools(turn.mode)
+            ctx.raw_assistant_text = await self._stream_with_tools(
+                slot,
+                ctx,
+                ctx.context_bundle,
+                tools,
+                confirm_cb=confirm_cb,
+                on_tool_event=on_tool_event,
             )
 
+        # G1: Enforce tool truthfulness (zero false success claims)
+        verified_text, g1_corrected = enforce_tool_truthfulness(
+            ctx.raw_assistant_text,
+            ctx.tool_results,
+            mode=turn.mode,
+        )
+        if g1_corrected:
+            ctx.raw_assistant_text = verified_text
+            ctx.metadata["g1_truthfulness_corrected"] = True
+
+        # G4: Prevent any secret/credential leakage in output
+        safe_text, g4_redacted = PromptInjectionGuard.sanitize_output_secrets(
+            ctx.raw_assistant_text
+        )
+        if g4_redacted:
+            ctx.raw_assistant_text = safe_text
+            ctx.metadata["g4_secret_redacted"] = True
+
         # Stage 7: on_output_pace
-        ctx.output_bubbles = [OutputBubble(bubble_index=0, content=ctx.raw_assistant_text)]
+        if self.character_engine is not None:
+            ctx.output_bubbles = self.character_engine.split_bubbles(
+                ctx.raw_assistant_text,
+                turn.mode,
+                enabled=self.config.features.multi_bubble_pacing,
+            )
+            self.character_engine.anti_repetition.record_turn(
+                turn.companion_id,
+                turn.session_id,
+                turn.merged_content,
+                ctx.raw_assistant_text,
+                turn.mode,
+            )
+        else:
+            ctx.output_bubbles = [OutputBubble(bubble_index=0, content=ctx.raw_assistant_text)]
         await self._run_stage("on_output_pace", ctx)
 
         # Stage 8: after_turn_commit (strictly isolated by turn.scope; single state entry)
+        tool_calls_dump = (
+            json.dumps([r.model_dump() for r in ctx.tool_results], ensure_ascii=False)
+            if ctx.tool_results
+            else None
+        )
         payload = TurnCommitPayload(
             turn_id=turn.turn_id,
             session_id=turn.session_id,
@@ -329,10 +505,26 @@ class CompanionPipeline:
             user_content=turn.merged_content,
             assistant_content=ctx.raw_assistant_text,
             created_at=turn.current_time.isoformat(timespec="seconds"),
+            tool_calls_json=tool_calls_dump,
             candidates=ctx.candidate_memories,
             skip_anti_junk=skip_anti_junk,
         )
         ctx.commit_receipt = await self.memory.commit_turn(turn.companion_id, payload)
+
+        if (
+            ctx.state_proposal is None
+            and not ctx.crisis_triggered
+            and self.character_engine is not None
+            and turn.scope == "character"
+            and ctx.state is not None
+        ):
+            ctx.state_proposal = self.character_engine.relationship.evaluate_turn(
+                ctx.state,
+                turn.merged_content,
+                turn_id=turn.turn_id,
+                now_iso=turn.current_time.isoformat(timespec="seconds"),
+                crisis_triggered=ctx.crisis_triggered,
+            )
 
         if ctx.state_proposal is not None and not ctx.crisis_triggered:
             ctx.state_commit_result = await self.state_manager.propose_and_commit(
@@ -352,5 +544,7 @@ class CompanionPipeline:
             )
             ctx.metadata["flush_report"] = flush_report.model_dump()
 
+        if self.crisis_guard is not None:
+            await self.crisis_guard.after_turn_commit(ctx)
         await self._run_stage("after_turn_commit", ctx)
         return ctx

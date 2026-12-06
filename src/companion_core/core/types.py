@@ -302,14 +302,22 @@ class StateCommitResult(BaseModel):
 
 
 class LoreEntry(BaseModel):
-    """Lorebook entry (used in Phase 2 CCv3/Lorebook engine; interface defined in Phase 0)."""
+    """Lorebook entry supporting keyword, regex, constant, priority, and depth insertion."""
 
     entry_id: str
     title: str = ""
     content: str
     constant: bool = False
     keys: list[str] = Field(default_factory=list)
+    secondary_keys: list[str] = Field(default_factory=list)
+    selective: bool = False
+    use_regex: bool = False
+    case_sensitive: bool = False
+    enabled: bool = True
     priority: int = 100
+    insertion_order: int = 100
+    depth: int = 0
+    position: str = "before_char"
 
 
 class PersonaBlocks(BaseModel):
@@ -328,12 +336,15 @@ class OutputBubble(BaseModel):
 
 
 class CharacterImportResult(BaseModel):
-    """Summary of character card import (implemented in Phase 2)."""
+    """Summary of CCv2/CCv3 character card import."""
 
     companion_id: str
     name: str
     spec: str = "ccv3"
     lore_entries_count: int = 0
+    has_avatar: bool = False
+    skills_count: int = 0
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ToolSchema(BaseModel):

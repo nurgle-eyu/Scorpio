@@ -29,10 +29,10 @@
     },
     "phase_2": {
       "title": "CCv3 生态兼容、MCP 桥接、安全护栏与完整服务端",
-      "status": "in_progress",
+      "status": "completed",
       "next_phase": "phase_3",
       "requires_real_api_keys": false,
-      "exit_gate_passed": false,
+      "exit_gate_passed": true,
       "commit_sha": null,
       "handoff_conversation_id": null
     },

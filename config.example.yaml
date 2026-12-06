@@ -98,6 +98,21 @@ features:
   global_memory_shared: false      # 可选：跨角色共享 Global 用户基础层
   character_strategy: "skill_injected"  # Phase 1 锁定默认: skill_injected（可选 raw_persona | soul_plus_anchors）
 
+character:
+  lorebook_token_budget: 1024      # 单轮触发 Lorebook 最大 Token 预算
+  lorebook_scan_depth: 4           # Lorebook 扫描最近轮数
+  anti_repetition_window: 20       # 近 20 轮反复读监测窗口
+  import_limits:
+    max_input_bytes: 10485760      # 10 MiB 导入文件上限
+    max_uncompressed_bytes: 20971520  # 20 MiB 解压总大小上限
+    max_archive_entries: 100       # .charx 压缩包最大条目数
+    max_single_entry_bytes: 8388608
+    max_lore_entries: 500          # Lorebook 最大条目数
+
+mcp:
+  enabled: true
+  servers: []                      # 可按需挂载标准 MCP Server（stdio / sse / streamable_http）
+
 eval:
   real_eval_enabled: false         # 真实付费评测默认关闭，需显式设置 COMPANION_REAL_EVAL=1
   max_cost_usd: 2.0                # 真实评测单次运行费用硬上限（USD）
@@ -105,5 +120,13 @@ eval:
   output_dir: "./eval/runs"
 
 server:
-  host: "127.0.0.1"
+  host: "127.0.0.1"                # 默认仅监听本地回环，严禁无鉴权公网暴露
   port: 8000
+  allow_non_loopback: false
+  allowed_origins: []              # 留空默认仅信任本机 http://127.0.0.1:<port> 与 http://localhost:<port>
+  openai_merge_bubbles: true       # OpenAI 兼容端点默认自动合并多气泡为标准流
+  auth_tokens:
+    - name: "owner"
+      token_env: "COMPANION_SERVER_TOKEN"
+      allowed_companions: ["*"]
+      scopes: ["chat", "admin", "debug"]

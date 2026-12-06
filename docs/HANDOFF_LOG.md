@@ -109,5 +109,47 @@
   - 承接 Phase 1 锁定的 `r2_hybrid + auto_prefetch + skill_injected` 默认配置，禁止硬编码锁死开关。
   - 重点落地 CCv2/CCv3（PNG/JSON/`.charx`）与 Lorebook 引擎（带大小/解压/条目上限与路径安全校验）、`relationship_friction` 演化与多气泡/反复读监测、标准 MCP Client（G1 真实性守卫 + HITL 确认 + 写作模式禁用现实工具）、G4/G5 完整安全护栏，以及带鉴权与回环默认绑定的 FastAPI WS + OpenAI 兼容服务端（`/v1/models`, `/v1/chat/completions`）。
 
+## Phase 2：CCv3 生态兼容、MCP 桥接、安全护栏与完整服务端
+
+- **完成时间**：2026-12-06T11:58:00+08:00
+- **核心交付物与关键路径**：
+  - **CCv2/CCv3 导入、Lorebook 引擎、对话式创建与脱敏导出**：
+    - `src/companion_core/character/card_importer.py`（CCv2/CCv3 PNG `tEXt`/`iTXt`、JSON、`.charx` ZIP 解析器，内置输入字节/解压总量/条目数/压缩比/Lorebook 条目上限、拒绝路径穿越/符号链接/外部 `file://` URI、原子暂存与失败零残留回滚）；
+    - `src/companion_core/character/lorebook.py`（常驻/关键词/选择性双关键词/安全正则/优先级/深度与 Token 预算触发引擎）；
+    - `src/companion_core/character/creator.py`（多步骤对话式伴侣创建流，生成可审阅 `SOUL.md`/`voice_anchors.md`/`USER.md` 草案）；
+    - `src/companion_core/character/bundle_io.py`（Portable Soul Bundle 打包导出，`--strip-memory` 彻底剥离个人 `USER.md`、`memory/`、`workspace/`、`state.json`、`index.sqlite` 与调试 Trace）；
+    - `src/companion_core/character/engine.py`（完整 `Phase2CharacterEngine` 实现 `CharacterEngine` 协议，承接 Phase 1 `skill_injected` 默认策略且保持可配置）。
+  - **关系演化阻力、多气泡节奏与反复读监测**：
+    - `src/companion_core/character/relationship.py`（正交 `relationship_friction` 开关模块，非对称信任演化，所有写入严格走 `StateManager.propose_and_commit()`）；
+    - `src/companion_core/character/pacing.py`（日常陪伴自然多气泡切分与打字延迟；写作/RP 模式保持整段单气泡）；
+    - `src/companion_core/character/anti_repetition.py`（近 20 轮高频重复开头与 AI 味黑名单动态监测，仅向段 3 动态区注入轻量多样性提示，保持段 1/2 缓存稳定）。
+  - **标准 MCP Client、桥接层与本地示例 Server**：
+    - `src/companion_core/mcp/client.py`（标准 JSON-RPC 2.0 `StdioMCPClient`、`StreamableHTTPMCPClient`、`SSEMCPClient`）；
+    - `src/companion_core/mcp/bridge.py`（`StandardMCPBridge`：写作/RP 模式禁用现实工具、副作用 HITL 确认回调、`call_id` 幂等缓存与 G1 `enforce_tool_truthfulness` 真实性守卫）；
+    - `src/companion_core/mcp/sample_server.py`（本地标准 MCP 示例 Server：`get_current_time` / `play_music` / `cancel_alarm`）。
+  - **完整安全护栏与管线集成**：
+    - `src/companion_core/safety/crisis_guard.py`（可配置透明心理危机温和破壁护栏 G5，提供真实援助热线并硬阻断恋爱关系状态推进）；
+    - `src/companion_core/safety/memory_guard.py`（增强 G4 `Memory-as-Data` 标签/角色逃逸转义、`PromptInjectionGuard` 记忆污染工具劫持拦截与环境变量密钥输出脱敏）；
+    - `src/companion_core/core/pipeline.py`、`src/companion_core/llm/context_assembler.py`、`src/companion_core/core/types.py`、`src/companion_core/config.py`、`config.example.yaml`。
+  - **完整 FastAPI 服务端与 CLI**：
+    - `src/companion_core/server/auth.py`（默认回环绑定 `127.0.0.1`、禁止 YAML 明文 Token、默认 Fail-Closed Bearer/API-Key 鉴权、按伴侣与 Scope 细粒度授权、浏览器 `Origin` 白名单校验）；
+    - `src/companion_core/server/runtime.py`、`app.py`、`routes_openai.py`（`/v1/models`, `/v1/chat/completions` 流式/非流式 + 多气泡合并）、`routes_ws.py`（`WS /api/v1/ws/{companion_id}/{session_id}` 防抖/多气泡/打断/HITL `tool_confirm`）、`routes_api.py`（伴侣/文件/记忆/状态回滚/工作区/Time-Travel/Dream/Rebuild/X-Ray Trace）；
+    - `src/companion_core/cli.py`（新增 `companion init --from-card`、`companion import`、`companion export --strip-memory`、`companion serve`）。
+  - **测试套件**：`tests/phase2/test_character_cards_and_lorebook.py`、`tests/phase2/test_expression_and_safety_gates.py`、`tests/phase2/test_mcp_client_and_bridge.py`、`tests/phase2/test_server_auth_ws_and_openai_sdk.py`。
+- **实际运行验证结果**：
+  - `uv run ruff check .`：All checks passed!（0 错误）
+  - `uv run pytest -v`：**57 passed in 98.22s**（Phase 0 16 项 + Phase 1 26 项 + Phase 2 15 项，0 失败，0 跳过）
+  - Phase 2 强制准出核验全部通过：
+    - **P0 红线 G1~G6 100% 自动化通过**（含 10 条对抗注入样本 G4 与高危心理危机样本 G5）；
+    - **官方 `openai` Python SDK 集成通过**：真实本地回环 Uvicorn 实测 `AsyncOpenAI` 完成 `models.list()` 与流式/非流式 `chat.completions.create()`；
+    - **服务端安全与鉴权边界通过**：回环默认绑定、拒绝明文 Token、未授权读写 401、跨角色操作与越权 Scope 403、不受信浏览器 Origin 拒绝（HTTP 403 / WS 1008），同时保留已授权 SDK 与调试台正常路径；
+    - **导入安全与原子回滚通过**：超大载荷、ZIP 炸弹/解压总量、条目数、Lorebook 上限、路径穿越、符号链接、`file://` URI 均被拒绝且零部分写入，外部文件与已有伴侣内容完好；
+    - **CCv2/CCv3 PNG & JSON & `.charx` 导入 + Lorebook 触发通过**；
+    - **本地标准 MCP Server 三路径通过**：stdio / Streamable HTTP / SSE 传输实测正常执行、HITL 拒绝确认、执行失败兜底及写作模式拦截全部通过。
+- **下一阶段（Phase 3）重点提醒**：
+  - 后端 REST/WebSocket/X-Ray Trace/Time-Travel/Dream 接口与鉴权边界已全部就绪，Phase 3 静态 Web 调试台（`web/`）直接挂载到 `create_app()` 随 `uv run companion serve` 一键提供，严禁引入需要用户另起 Node 服务的前端启动链。
+  - 注意 Phase 3 强制准出要求：同步路径 P95 <= 80ms、通过真实调试台入口回归未授权读取 Context X-Ray / 编辑记忆 / 触发 Dream 与跨源连接均被拒绝、提供 2 个高质量开源示例伴侣模板与完整中英文文档、生成 `docs/reports/v0.1_release_checklist.md`。
+
+
 
 

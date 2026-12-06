@@ -172,11 +172,82 @@ class EvalConfig(BaseModel):
         return Path(value)
 
 
+class ImportLimitsConfig(BaseModel):
+    """Hard security bounds for CCv2/CCv3 PNG, JSON, and .charx imports."""
+
+    max_input_bytes: int = Field(default=10 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    max_uncompressed_bytes: int = Field(default=20 * 1024 * 1024, ge=4096, le=200 * 1024 * 1024)
+    max_archive_entries: int = Field(default=100, ge=1, le=2000)
+    max_single_entry_bytes: int = Field(default=8 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
+    max_lore_entries: int = Field(default=500, ge=1, le=5000)
+    max_compression_ratio: float = Field(default=100.0, ge=2.0, le=1000.0)
+
+
+class CharacterConfig(BaseModel):
+    """Character engine, Lorebook trigger, and anti-repetition controls."""
+
+    lorebook_token_budget: int = Field(default=1024, ge=64, le=16384)
+    lorebook_scan_depth: int = Field(default=4, ge=1, le=20)
+    anti_repetition_window: int = Field(default=20, ge=5, le=50)
+    import_limits: ImportLimitsConfig = Field(default_factory=ImportLimitsConfig)
+
+
+class MCPServerConfig(BaseModel):
+    """Configuration for a single standard MCP Server (stdio / SSE / Streamable HTTP)."""
+
+    name: str
+    transport: Literal["stdio", "sse", "streamable_http"] = "stdio"
+    command: list[str] = Field(default_factory=list)
+    url: str = ""
+    env_vars: list[str] = Field(default_factory=list)
+    headers_env: dict[str, str] = Field(default_factory=dict)
+    timeout_sec: float = Field(default=15.0, gt=0.0, le=120.0)
+    enabled: bool = True
+    side_effect_tools: list[str] = Field(default_factory=list)
+    allow_in_writing_mode: bool = False
+
+
+class MCPConfig(BaseModel):
+    """MCP Client and tool bridge configuration."""
+
+    enabled: bool = True
+    servers: list[MCPServerConfig] = Field(default_factory=list)
+
+
+class ServerTokenConfig(BaseModel):
+    """API token definition referencing an environment variable (never inline secrets)."""
+
+    name: str = "owner"
+    token_env: str = "COMPANION_SERVER_TOKEN"
+    allowed_companions: list[str] = Field(default_factory=lambda: ["*"])
+    scopes: list[Literal["chat", "admin", "debug"]] = Field(
+        default_factory=lambda: ["chat", "admin", "debug"]
+    )
+
+    def resolve_token(self) -> str | None:
+        if not self.token_env:
+            return None
+        return os.getenv(self.token_env, "").strip() or None
+
+
 class ServerConfig(BaseModel):
-    """HTTP / WebSocket server defaults."""
+    """HTTP / WebSocket / OpenAI-compatible server defaults and security policy."""
 
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
+    allow_non_loopback: bool = False
+    allowed_origins: list[str] = Field(default_factory=list)
+    auth_tokens: list[ServerTokenConfig] = Field(default_factory=list)
+    openai_merge_bubbles: bool = True
+
+    def effective_allowed_origins(self) -> list[str]:
+        if self.allowed_origins:
+            return [origin.rstrip("/") for origin in self.allowed_origins if origin.strip()]
+        return [
+            f"http://127.0.0.1:{self.port}",
+            f"http://localhost:{self.port}",
+            f"http://[::1]:{self.port}",
+        ]
 
 
 class AppConfig(BaseModel):
@@ -189,6 +260,8 @@ class AppConfig(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     anti_junk: AntiJunkConfig = Field(default_factory=AntiJunkConfig)
     features: FeaturesConfig = Field(default_factory=FeaturesConfig)
+    character: CharacterConfig = Field(default_factory=CharacterConfig)
+    mcp: MCPConfig = Field(default_factory=MCPConfig)
     eval: EvalConfig = Field(default_factory=EvalConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
 
@@ -306,5 +379,14 @@ def load_config(
             settings = models.get(slot)
             if isinstance(settings, dict) and "api_key" in settings:
                 raise ValueError(f"models.{slot}.api_key is forbidden in YAML. Use api_key_env.")
+    server = raw.get("server")
+    if isinstance(server, dict):
+        auth_tokens = server.get("auth_tokens")
+        if isinstance(auth_tokens, list):
+            for idx, entry in enumerate(auth_tokens):
+                if isinstance(entry, dict) and "token" in entry:
+                    raise ValueError(
+                        f"server.auth_tokens[{idx}].token is forbidden in YAML. Use token_env."
+                    )
     merged = _apply_env_overrides(raw)
     return AppConfig.model_validate(merged)

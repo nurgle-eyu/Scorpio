@@ -8,6 +8,13 @@ from typing import Literal
 
 import typer
 
+from companion_core.character.bundle_io import export_companion_to_file
+from companion_core.character.card_importer import CardImportError, import_character_card
+from companion_core.character.lorebook import (
+    LorebookEngine,
+    LorebookValidationError,
+    parse_lorebook_entries,
+)
 from companion_core.config import AppConfig, load_config
 from companion_core.eval.ab_matrix import run_ab_matrix
 from companion_core.eval.blind_export import export_blind_eval_pack
@@ -27,6 +34,8 @@ from companion_core.llm.router import (
 )
 from companion_core.memory.bundle import SoulBundleManager
 from companion_core.memory.engine import LocalMemoryEngine
+from companion_core.server.app import create_app
+from companion_core.server.auth import validate_bind_host
 
 app = typer.Typer(
     name="companion",
@@ -47,6 +56,9 @@ def init_companion(
     display_name: str | None = typer.Option(
         None, "--display-name", help="Human-readable display name for SOUL.md."
     ),
+    from_card: Path | None = typer.Option(
+        None, "--from-card", help="Optional CCv2/CCv3 (.png/.json/.charx) card to import."
+    ),
     config_path: Path | None = typer.Option(
         None, "--config", "-c", help="Path to config.yaml."
     ),
@@ -57,7 +69,7 @@ def init_companion(
         False, "--overwrite", help="Overwrite existing template files."
     ),
 ) -> None:
-    """Initialize a new Portable Soul Bundle directory and empty SQLite index."""
+    """Initialize a new Portable Soul Bundle directory or import from a CCv2/CCv3 card."""
     cfg = load_config(config_path)
     if data_dir is not None:
         cfg.data_dir = data_dir
@@ -68,10 +80,195 @@ def init_companion(
         memory_md_max_lines=cfg.memory.memory_md_max_lines,
         global_memory_shared=cfg.features.global_memory_shared,
     )
+    if from_card is not None:
+        if not from_card.exists():
+            typer.echo(f"Card file not found: {from_card}", err=True)
+            raise typer.Exit(code=1)
+        try:
+            res = import_character_card(
+                bundle,
+                from_card.read_bytes(),
+                from_card.name,
+                companion_id=name,
+                limits=cfg.character.import_limits,
+                overwrite=overwrite,
+            )
+        except CardImportError as exc:
+            typer.echo(f"Card import failed: {exc}", err=True)
+            raise typer.Exit(code=1) from None
+        engine = LocalMemoryEngine(cfg, bundle_manager=bundle)
+        engine.get_store(res.companion_id)
+        typer.echo(
+            f"Initialized companion '{res.companion_id}' from {from_card.name} "
+            f"(spec={res.spec}, lore={res.lore_entries_count})"
+        )
+        return
+
     root = bundle.init_companion(name, display_name=display_name, overwrite=overwrite)
     engine = LocalMemoryEngine(cfg, bundle_manager=bundle)
     engine.get_store(name)
     typer.echo(f"Initialized companion '{name}' at {root}")
+
+
+@app.command("import")
+def import_card_cli(
+    card_path: Path = typer.Argument(..., help="Path to CCv2/CCv3 .png, .json, or .charx card."),
+    companion_id: str | None = typer.Option(
+        None, "--id", help="Target companion identifier (derived from card name if omitted)."
+    ),
+    lorebook: Path | None = typer.Option(
+        None, "--lorebook", help="Optional standalone Lorebook JSON file to attach."
+    ),
+    config_path: Path | None = typer.Option(
+        None, "--config", "-c", help="Path to config.yaml."
+    ),
+    data_dir: Path | None = typer.Option(
+        None, "--data-dir", help="Override companions data directory."
+    ),
+    overwrite: bool = typer.Option(
+        False, "--overwrite", help="Overwrite an existing companion directory atomically."
+    ),
+) -> None:
+    """Import a CCv2/CCv3 character card (.png / .json / .charx) with strict security checks."""
+    if not card_path.exists():
+        typer.echo(f"File not found: {card_path}", err=True)
+        raise typer.Exit(code=1)
+    cfg = load_config(config_path)
+    if data_dir is not None:
+        cfg.data_dir = data_dir
+
+    bundle = SoulBundleManager(
+        cfg.data_dir,
+        cfg.global_dir,
+        memory_md_max_lines=cfg.memory.memory_md_max_lines,
+        global_memory_shared=cfg.features.global_memory_shared,
+    )
+    try:
+        res = import_character_card(
+            bundle,
+            card_path.read_bytes(),
+            card_path.name,
+            companion_id=companion_id,
+            limits=cfg.character.import_limits,
+            overwrite=overwrite,
+        )
+    except CardImportError as exc:
+        typer.echo(f"Import rejected: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+    if lorebook is not None:
+        import json
+
+        if not lorebook.exists():
+            typer.echo(f"Lorebook file not found: {lorebook}", err=True)
+            raise typer.Exit(code=1)
+        try:
+            raw_lb = json.loads(lorebook.read_text(encoding="utf-8"))
+            entries = parse_lorebook_entries(
+                raw_lb, max_entries=cfg.character.import_limits.max_lore_entries
+            )
+            LorebookEngine(
+                bundle, max_entries=cfg.character.import_limits.max_lore_entries
+            ).save_entries(res.companion_id, entries)
+            res.lore_entries_count = len(entries)
+        except (ValueError, LorebookValidationError) as exc:
+            typer.echo(f"Lorebook import rejected: {exc}", err=True)
+            raise typer.Exit(code=1) from None
+
+    engine = LocalMemoryEngine(cfg, bundle_manager=bundle)
+    engine.get_store(res.companion_id)
+    typer.echo(
+        f"Imported companion '{res.companion_id}' (name={res.name}, spec={res.spec}, "
+        f"lore={res.lore_entries_count}, avatar={res.has_avatar})"
+    )
+
+
+@app.command("export")
+def export_companion_cli(
+    name: str = typer.Argument(..., help="Companion identifier to export."),
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Destination .zip archive path."
+    ),
+    strip_memory: bool = typer.Option(
+        False,
+        "--strip-memory",
+        help="Strip USER.md, memory journals/archives, workspace, state, and debug traces.",
+    ),
+    config_path: Path | None = typer.Option(
+        None, "--config", "-c", help="Path to config.yaml."
+    ),
+    data_dir: Path | None = typer.Option(
+        None, "--data-dir", help="Override companions data directory."
+    ),
+) -> None:
+    """Export a companion's Portable Soul Bundle as a ZIP archive."""
+    cfg = load_config(config_path)
+    if data_dir is not None:
+        cfg.data_dir = data_dir
+    bundle = SoulBundleManager(
+        cfg.data_dir,
+        cfg.global_dir,
+        memory_md_max_lines=cfg.memory.memory_md_max_lines,
+        global_memory_shared=cfg.features.global_memory_shared,
+    )
+    suffix = "template" if strip_memory else "bundle"
+    dest = output or Path(f"{name}_{suffix}.zip")
+    try:
+        saved = export_companion_to_file(
+            bundle, name, dest, strip_personal_memory=strip_memory
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"Export failed: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"Exported companion '{name}' (strip_memory={strip_memory}) -> {saved}")
+
+
+@app.command("serve")
+def serve_cli(
+    host: str | None = typer.Option(
+        None, "--host", help="Bind address (defaults to loopback 127.0.0.1)."
+    ),
+    port: int | None = typer.Option(None, "--port", help="Listening TCP port."),
+    allow_non_loopback: bool = typer.Option(
+        False,
+        "--allow-non-loopback",
+        help="Explicitly allow binding to non-loopback network interfaces.",
+    ),
+    config_path: Path | None = typer.Option(
+        None, "--config", "-c", help="Path to config.yaml."
+    ),
+    data_dir: Path | None = typer.Option(
+        None, "--data-dir", help="Override companions data directory."
+    ),
+) -> None:
+    """Start the FastAPI server (OpenAI-compatible + WebSocket + Management/Debug REST API)."""
+    import uvicorn
+
+    cfg = load_config(config_path)
+    if data_dir is not None:
+        cfg.data_dir = data_dir
+    if host is not None:
+        cfg.server.host = host
+    if port is not None:
+        cfg.server.port = port
+    if allow_non_loopback:
+        cfg.server.allow_non_loopback = True
+
+    try:
+        bind_host = validate_bind_host(
+            cfg.server.host, allow_non_loopback=cfg.server.allow_non_loopback
+        )
+    except ValueError as exc:
+        typer.echo(f"Server startup blocked: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+    fastapi_app = create_app(cfg)
+    if fastapi_app.state.auth_registry.ephemeral_owner_token is not None:
+        typer.echo(
+            "No COMPANION_SERVER_TOKEN configured; generated an ephemeral owner token for this "
+            "session. Set COMPANION_SERVER_TOKEN in .env for persistent auth."
+        )
+    uvicorn.run(fastapi_app, host=bind_host, port=cfg.server.port)
 
 
 @app.command("rebuild-index")

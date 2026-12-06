@@ -65,6 +65,7 @@ class ContextAssembler:
         recent_messages: Sequence[ChatMessage] = (),
         constant_lore: Sequence[LoreEntry] = (),
         triggered_lore: Sequence[LoreEntry] = (),
+        dynamic_hints: str = "",
     ) -> ContextBundle:
         """Build a 4-segment ContextBundle with guaranteed prefix cache byte stability."""
         # [Segment 1] Completely static prefix — NEVER includes timestamps, state, or cold recall.
@@ -178,12 +179,15 @@ class ContextAssembler:
 
         if self.config.features.character_lorebook and triggered_lore:
             trig_text = "\n\n".join(
-                f"[Triggered Lore: {e.title or e.entry_id}]\n{e.content.strip()}"
+                f"[Triggered Lore: {e.title or e.entry_id} (depth={e.depth})]\n{e.content.strip()}"
                 for e in triggered_lore
                 if e.content.strip()
             )
             if trig_text:
                 dynamic_parts.append(trig_text)
+
+        if dynamic_hints.strip():
+            dynamic_parts.append(dynamic_hints.strip())
 
         dynamic_inject = "\n\n".join(dynamic_parts)
         dynamic_tokens = estimate_tokens(dynamic_inject)
