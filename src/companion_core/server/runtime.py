@@ -49,6 +49,12 @@ from companion_core.memory.bundle import SoulBundleManager
 from companion_core.memory.engine import LocalMemoryEngine
 from companion_core.presets.builtin_presets import PresetManager
 from companion_core.safety.crisis_guard import MentalCrisisGuardMiddleware
+from companion_core.writing import (
+    CanonConsistencyChecker,
+    CanonEntryProposal,
+    CanonSyncEngine,
+    WritingRewriter,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +105,13 @@ class CompanionServerRuntime:
             clock=self.clock,
         )
         self.preset_manager = PresetManager(config.global_dir)
+        self.rewriter = WritingRewriter(
+            self.bundle,
+            self.router,
+            preset_manager=self.preset_manager,
+        )
+        self.canon_sync = CanonSyncEngine(self.bundle, self.memory, self.router)
+        self.consistency = CanonConsistencyChecker(self.bundle, self.router)
         self.pipeline = CompanionPipeline(
             config,
             self.memory,
@@ -187,6 +200,9 @@ class CompanionServerRuntime:
             self.pipeline.router = new_router
             self.memory.model_router = new_router
             self.memory.extractor.model_router = new_router
+            self.rewriter.router = new_router
+            self.canon_sync.router = new_router
+            self.consistency.router = new_router
 
     def _dream_lock(self, companion_id: str) -> asyncio.Lock:
         return self._dream_locks.setdefault(companion_id, asyncio.Lock())
@@ -285,9 +301,14 @@ class CompanionServerRuntime:
         self,
         companion_id: str,
         node: ConversationNode,
+        *,
+        mode: InteractionMode | None = None,
     ) -> dict[str, Any]:
         payload = node.model_dump()
-        if node.role == "assistant" and node.scope.startswith("workspace:"):
+        eff_mode = mode if mode is not None else (
+            InteractionMode.RP if node.scope.startswith("workspace:") else InteractionMode.CHAT
+        )
+        if node.role == "assistant" and eff_mode == InteractionMode.RP:
             dual = self.character.render_dual_view(
                 companion_id,
                 node.content,
@@ -307,6 +328,8 @@ class CompanionServerRuntime:
         companion_id: str,
         session_id: str,
         scope: str,
+        *,
+        mode: InteractionMode | None = None,
     ) -> dict[str, Any]:
         store = self.memory.get_store(companion_id)
         nodes = await asyncio.to_thread(store.list_conversation_nodes, session_id, scope)
@@ -328,8 +351,10 @@ class CompanionServerRuntime:
             "session_id": session_id,
             "scope": scope,
             "active_leaf_id": active_path[-1].node_id if active_path else None,
-            "active_path": [self._serialize_tree_node(companion_id, n) for n in active_path],
-            "nodes": [self._serialize_tree_node(companion_id, n) for n in nodes],
+            "active_path": [
+                self._serialize_tree_node(companion_id, n, mode=mode) for n in active_path
+            ],
+            "nodes": [self._serialize_tree_node(companion_id, n, mode=mode) for n in nodes],
             "siblings_by_group": siblings_by_group,
             "current_state_version": state.version,
         }
@@ -444,10 +469,14 @@ class CompanionServerRuntime:
         *,
         session_id: str = "default",
         workspace_id: str | None = None,
+        mode: InteractionMode | None = None,
     ) -> dict[str, Any]:
         scope = self._scope_for_workspace(workspace_id)
+        eff_mode = mode if mode is not None else (
+            InteractionMode.RP if scope.startswith("workspace:") else InteractionMode.CHAT
+        )
         greetings = await asyncio.to_thread(read_companion_greetings, self.bundle, companion_id)
-        if scope.startswith("workspace:"):
+        if eff_mode == InteractionMode.RP:
             for g in greetings:
                 dual = self.character.render_dual_view(
                     companion_id, str(g["content"]), mode=InteractionMode.RP
@@ -603,9 +632,179 @@ class CompanionServerRuntime:
         *,
         session_id: str = "default",
         workspace_id: str | None = None,
+        mode: InteractionMode | None = None,
     ) -> dict[str, Any]:
         scope = self._scope_for_workspace(workspace_id)
-        return await self._build_tree_payload(companion_id, session_id, scope)
+        return await self._build_tree_payload(companion_id, session_id, scope, mode=mode)
+
+    # ------------------------------------------------------------------
+    # v0.3 S3: Writing Studio (Rewriter, Canon Sync & Consistency Check)
+    # ------------------------------------------------------------------
+
+    async def rewrite_workspace_passage(
+        self,
+        companion_id: str,
+        workspace_id: str,
+        *,
+        passage: str,
+        instruction: str = "",
+        doc_name: str = "ch01_draft.md",
+        context_before: str = "",
+        context_after: str = "",
+        deep_review: bool = False,
+        session_id: str = "main_desktop",
+    ) -> dict[str, Any]:
+        result = await self.rewriter.rewrite(
+            companion_id,
+            workspace_id,
+            passage=passage,
+            instruction=instruction,
+            doc_name=doc_name,
+            context_before=context_before,
+            context_after=context_after,
+            deep_review=deep_review,
+            session_id=session_id,
+        )
+        return {
+            "companion_id": companion_id,
+            "scope": f"workspace:{workspace_id}",
+            **result.model_dump(),
+        }
+
+    async def record_rewrite_decision(
+        self,
+        companion_id: str,
+        workspace_id: str,
+        *,
+        rewrite_id: str,
+        action: str,
+        doc_name: str = "ch01_draft.md",
+        original_text: str = "",
+        revised_text: str = "",
+        updated_doc_content: str | None = None,
+        apply_to_doc: bool = True,
+        deep_review: bool = False,
+        session_id: str = "main_desktop",
+    ) -> dict[str, Any]:
+        if action not in ("accept", "reject"):
+            raise ValueError(f"Unsupported rewrite decision action: {action!r}")
+
+        scope = f"workspace:{workspace_id}"
+        self.bundle.resolve_workspace_file(companion_id, workspace_id, doc_name)
+
+        saved_doc = False
+        new_doc_content: str | None = None
+        if action == "accept" and apply_to_doc:
+            if updated_doc_content is not None:
+                new_doc_content = updated_doc_content
+            else:
+                current_doc = await asyncio.to_thread(
+                    self.bundle.read_workspace_doc, companion_id, workspace_id, doc_name
+                )
+                if original_text and original_text in current_doc:
+                    new_doc_content = current_doc.replace(original_text, revised_text, 1)
+                elif revised_text.strip():
+                    new_doc_content = (
+                        (current_doc.rstrip() + "\n\n" + revised_text.strip() + "\n")
+                        if current_doc.strip()
+                        else revised_text.strip() + "\n"
+                    )
+            if new_doc_content is not None:
+                await asyncio.to_thread(
+                    self.bundle.write_workspace_doc,
+                    companion_id,
+                    workspace_id,
+                    doc_name,
+                    new_doc_content,
+                )
+                saved_doc = True
+
+        event_type = "rewrite_accepted" if action == "accept" else "rewrite_rejected"
+        now_iso = self.clock.now_iso(companion_id)
+        ev = await self.memory.record_user_action_event(
+            companion_id,
+            UserActionEvent(
+                event_id=f"uae_{uuid.uuid4().hex[:12]}",
+                session_id=session_id,
+                scope=scope,
+                event_type=event_type,
+                target_id=rewrite_id,
+                payload={
+                    "workspace_id": workspace_id,
+                    "doc_name": doc_name,
+                    "deep_review": deep_review,
+                    "saved_doc": saved_doc,
+                    "original_len": len(original_text),
+                    "revised_len": len(revised_text),
+                },
+                created_at=now_iso,
+            ),
+        )
+        return {
+            "companion_id": companion_id,
+            "workspace_id": workspace_id,
+            "scope": scope,
+            "action": action,
+            "rewrite_id": rewrite_id,
+            "saved_doc": saved_doc,
+            "doc_name": doc_name,
+            "doc_content": new_doc_content,
+            "event": ev.model_dump(),
+        }
+
+    async def sync_workspace_canon(
+        self,
+        companion_id: str,
+        workspace_id: str,
+        *,
+        action: str = "propose",
+        doc_name: str | None = None,
+        source_text: str = "",
+        session_id: str = "main_desktop",
+        include_recent_chat: bool = True,
+        proposals: list[CanonEntryProposal] | None = None,
+        confirmed: bool = False,
+    ) -> dict[str, Any]:
+        if action == "propose":
+            res = await self.canon_sync.propose(
+                companion_id,
+                workspace_id,
+                doc_name=doc_name,
+                source_text=source_text,
+                session_id=session_id,
+                include_recent_chat=include_recent_chat,
+            )
+            return {"companion_id": companion_id, **res.model_dump()}
+        if action == "confirm":
+            applied = await self.canon_sync.confirm_and_apply(
+                companion_id,
+                workspace_id,
+                list(proposals or []),
+                confirmed=confirmed,
+            )
+            return {"companion_id": companion_id, **applied.model_dump()}
+        raise ValueError(f"Unsupported sync-canon action: {action!r}")
+
+    async def check_workspace_consistency(
+        self,
+        companion_id: str,
+        workspace_id: str,
+        *,
+        doc_name: str = "ch01_draft.md",
+        draft_text: str | None = None,
+    ) -> dict[str, Any]:
+        self.bundle.resolve_workspace_file(companion_id, workspace_id, doc_name)
+        report = await self.consistency.check(
+            companion_id,
+            workspace_id,
+            doc_name=doc_name,
+            draft_text=draft_text,
+        )
+        return {
+            "companion_id": companion_id,
+            "scope": f"workspace:{workspace_id}",
+            **report.model_dump(),
+        }
 
     async def activate_branch(
         self,

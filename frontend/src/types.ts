@@ -432,6 +432,122 @@ export interface DesktopBootstrap {
   apiBaseUrl?: string;
 }
 
+export interface WordDiffSegment {
+  op: 'equal' | 'delete' | 'insert';
+  text: string;
+}
+
+export interface DiffStats {
+  added_tokens: number;
+  deleted_tokens: number;
+  unchanged_tokens: number;
+  change_ratio: number;
+}
+
+export interface CriticIssue {
+  dimension: 'ooc' | 'canon_conflict' | 'pacing_style';
+  severity: 'high' | 'medium' | 'low';
+  detail: string;
+  canon_reference: string;
+  suggestion: string;
+}
+
+export interface CriticReviewReport {
+  passed: boolean;
+  ooc_score: number;
+  canon_score: number;
+  pacing_score: number;
+  summary: string;
+  issues: CriticIssue[];
+}
+
+export interface WorkspaceRewriteResponse {
+  companion_id: string;
+  workspace_id: string;
+  scope: string;
+  rewrite_id: string;
+  doc_name: string;
+  original_text: string;
+  revised_text: string;
+  instruction: string;
+  deep_review: boolean;
+  llm_calls: number;
+  critic_report: CriticReviewReport | null;
+  diff_segments: WordDiffSegment[];
+  diff_stats: DiffStats;
+}
+
+export interface RewriteDecisionResponse {
+  companion_id: string;
+  workspace_id: string;
+  scope: string;
+  action: 'accept' | 'reject';
+  rewrite_id: string;
+  saved_doc: boolean;
+  doc_name: string;
+  doc_content?: string | null;
+  event: Record<string, unknown>;
+}
+
+export interface CanonEntryProposal {
+  entry_id: string;
+  category: 'character' | 'location' | 'rule' | 'timeline';
+  title: string;
+  detail: string;
+  section_hint: string;
+  source_excerpt: string;
+  already_in_canon: boolean;
+}
+
+export interface CanonSyncProposeResponse {
+  companion_id: string;
+  proposal_id: string;
+  workspace_id: string;
+  scope: string;
+  requires_confirmation: boolean;
+  applied: boolean;
+  proposals: CanonEntryProposal[];
+  preview_markdown: string;
+  existing_canon: string;
+  llm_calls: number;
+}
+
+export interface CanonSyncApplyResponse {
+  companion_id: string;
+  workspace_id: string;
+  scope: string;
+  applied: boolean;
+  added_count: number;
+  canon_sheet_md: string;
+}
+
+export interface ConsistencyIssue {
+  issue_id: string;
+  severity: 'high' | 'medium' | 'low';
+  category:
+    | 'canon_conflict'
+    | 'timeline_conflict'
+    | 'character_ooc'
+    | 'rule_violation'
+    | 'detail_mismatch';
+  excerpt: string;
+  canon_reference: string;
+  explanation: string;
+  suggestion: string;
+}
+
+export interface ConsistencyReport {
+  companion_id: string;
+  workspace_id: string;
+  scope: string;
+  doc_name: string;
+  canon_present: boolean;
+  consistent: boolean;
+  issues: ConsistencyIssue[];
+  summary: string;
+  llm_calls: number;
+}
+
 declare global {
   interface Window {
     pywebview?: {

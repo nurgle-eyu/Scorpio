@@ -1,9 +1,13 @@
 import type {
   AvatarInfo,
   AvatarPreset,
+  CanonEntryProposal,
+  CanonSyncApplyResponse,
+  CanonSyncProposeResponse,
   CompanionProfile,
   CompanionStatePayload,
   CompanionSummary,
+  ConsistencyReport,
   ConversationTreePayload,
   CreationSession,
   DesktopBootstrap,
@@ -16,11 +20,13 @@ import type {
   ModelSettings,
   ModelTestResult,
   PresetSummary,
+  RewriteDecisionResponse,
   SimpleProvider,
   TemplateSummary,
   TraceDetail,
   TraceSummary,
   VarPatchInput,
+  WorkspaceRewriteResponse,
   WorkspaceSummary,
   WorkspaceVarsPayload,
 } from './types';
@@ -588,10 +594,12 @@ export class CompanionApiClient {
   async getGreetings(
     companionId: string,
     sessionId: string,
-    workspaceId?: string
+    workspaceId?: string,
+    mode?: InteractionMode
   ): Promise<GreetingsPayload> {
     const params = new URLSearchParams({ session_id: sessionId });
     if (workspaceId) params.set('workspace_id', workspaceId);
+    if (mode) params.set('mode', mode);
     return this.request<GreetingsPayload>(
       `/api/v1/companions/${encodeURIComponent(companionId)}/greetings?${params.toString()}`
     );
@@ -619,10 +627,12 @@ export class CompanionApiClient {
   async getConversationTree(
     companionId: string,
     sessionId: string,
-    workspaceId?: string
+    workspaceId?: string,
+    mode?: InteractionMode
   ): Promise<ConversationTreePayload> {
     const params = new URLSearchParams({ session_id: sessionId });
     if (workspaceId) params.set('workspace_id', workspaceId);
+    if (mode) params.set('mode', mode);
     return this.request<ConversationTreePayload>(
       `/api/v1/companions/${encodeURIComponent(companionId)}/tree?${params.toString()}`
     );
@@ -735,6 +745,105 @@ export class CompanionApiClient {
       `/api/v1/companions/${encodeURIComponent(companionId)}/lorebook/entries/${encodeURIComponent(entryId)}`,
       {
         method: 'DELETE',
+      }
+    );
+  }
+
+  // v0.3 S3: Writing Studio (Rewrite Diff, Canon Sync & Consistency Check)
+
+  async rewriteWorkspacePassage(
+    companionId: string,
+    workspaceId: string,
+    payload: {
+      passage: string;
+      instruction?: string;
+      doc_name?: string;
+      context_before?: string;
+      context_after?: string;
+      deep_review?: boolean;
+      session_id?: string;
+    }
+  ): Promise<WorkspaceRewriteResponse> {
+    return this.request<WorkspaceRewriteResponse>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/workspaces/${encodeURIComponent(workspaceId)}/rewrite`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  async decideWorkspaceRewrite(
+    companionId: string,
+    workspaceId: string,
+    payload: {
+      rewrite_id: string;
+      action: 'accept' | 'reject';
+      doc_name?: string;
+      original_text?: string;
+      revised_text?: string;
+      updated_doc_content?: string;
+      apply_to_doc?: boolean;
+      deep_review?: boolean;
+      session_id?: string;
+    }
+  ): Promise<RewriteDecisionResponse> {
+    return this.request<RewriteDecisionResponse>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/workspaces/${encodeURIComponent(workspaceId)}/rewrite/decision`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  async proposeCanonSync(
+    companionId: string,
+    workspaceId: string,
+    payload: {
+      doc_name?: string;
+      source_text?: string;
+      session_id?: string;
+      include_recent_chat?: boolean;
+    } = {}
+  ): Promise<CanonSyncProposeResponse> {
+    return this.request<CanonSyncProposeResponse>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/workspaces/${encodeURIComponent(workspaceId)}/sync-canon`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'propose', ...payload }),
+      }
+    );
+  }
+
+  async confirmCanonSync(
+    companionId: string,
+    workspaceId: string,
+    proposals: CanonEntryProposal[]
+  ): Promise<CanonSyncApplyResponse> {
+    return this.request<CanonSyncApplyResponse>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/workspaces/${encodeURIComponent(workspaceId)}/sync-canon`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'confirm',
+          confirmed: true,
+          proposals,
+        }),
+      }
+    );
+  }
+
+  async checkWorkspaceConsistency(
+    companionId: string,
+    workspaceId: string,
+    payload: { doc_name?: string; draft_text?: string } = {}
+  ): Promise<ConsistencyReport> {
+    return this.request<ConsistencyReport>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/workspaces/${encodeURIComponent(workspaceId)}/check-consistency`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
       }
     );
   }

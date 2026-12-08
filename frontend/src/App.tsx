@@ -14,6 +14,7 @@ import { RightDrawer } from './components/RightDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { VarsPanel } from './components/VarsPanel';
+import { WritingStudio } from './components/WritingStudio';
 import { XRayModal } from './components/XRayModal';
 import type {
   AccentPalette,
@@ -544,8 +545,8 @@ export function App() {
     if (!connected || !activeCompanionId) return;
     let cancelled = false;
     Promise.all([
-      api.getGreetings(activeCompanionId, sessionIdRef.current, activeWorkspaceScope),
-      api.getConversationTree(activeCompanionId, sessionIdRef.current, activeWorkspaceScope),
+      api.getGreetings(activeCompanionId, sessionIdRef.current, activeWorkspaceScope, mode),
+      api.getConversationTree(activeCompanionId, sessionIdRef.current, activeWorkspaceScope, mode),
     ])
       .then(([greetRes, treeRes]) => {
         if (cancelled) return;
@@ -565,7 +566,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [api, connected, activeCompanionId, activeWorkspaceScope, applyTreeToMessages]);
+  }, [api, connected, activeCompanionId, activeWorkspaceScope, mode, applyTreeToMessages]);
 
   const handleSelectGreeting = useCallback(
     async (index: number) => {
@@ -752,6 +753,88 @@ export function App() {
     return modelSettings.model || '在线 API';
   }, [modelSettings]);
 
+  const chatStageNode = (
+    <ChatStage
+      api={api}
+      companion={activeCompanion}
+      presets={presets}
+      mode={mode}
+      onChangeMode={(next) => {
+        setMode(next);
+        if (next === 'chat') {
+          setPresetDrawerOpen(false);
+          setVarsDrawerOpen(false);
+          setLorebookDrawerOpen(false);
+          if (drawerTab === 'workspace') {
+            setDrawerTab('profile');
+          }
+        } else if (next === 'writing') {
+          setPresetDrawerOpen(false);
+          setVarsDrawerOpen(false);
+          if (drawerOpen && drawerTab === 'workspace') {
+            setDrawerOpen(false);
+            setDrawerTab('profile');
+          }
+        }
+      }}
+      messages={activeMessages}
+      isGenerating={isGenerating}
+      connectionStatus={connectionStatus}
+      onReconnect={() => reconnectRef.current?.()}
+      pendingTools={pendingTools}
+      onSendMessage={handleSendMessage}
+      onInterrupt={handleInterrupt}
+      onToolDecision={handleToolDecision}
+      onCorrectRecalledMemory={handleCorrectRecalledMemory}
+      drawerOpen={drawerOpen}
+      onToggleDrawer={(preferred) => {
+        setPresetDrawerOpen(false);
+        setVarsDrawerOpen(false);
+        setLorebookDrawerOpen(false);
+        if (drawerOpen && (!preferred || drawerTab === preferred)) {
+          setDrawerOpen(false);
+        } else {
+          if (preferred) setDrawerTab(preferred);
+          setDrawerOpen(true);
+        }
+      }}
+      presetDrawerOpen={presetDrawerOpen}
+      onTogglePresetDrawer={() => {
+        setDrawerOpen(false);
+        setVarsDrawerOpen(false);
+        setLorebookDrawerOpen(false);
+        setPresetDrawerOpen((v) => !v);
+      }}
+      varsDrawerOpen={varsDrawerOpen}
+      onToggleVarsDrawer={() => {
+        setDrawerOpen(false);
+        setPresetDrawerOpen(false);
+        setLorebookDrawerOpen(false);
+        setVarsDrawerOpen((v) => !v);
+      }}
+      lorebookDrawerOpen={lorebookDrawerOpen}
+      onToggleLorebookDrawer={() => {
+        setDrawerOpen(false);
+        setPresetDrawerOpen(false);
+        setVarsDrawerOpen(false);
+        setLorebookDrawerOpen((v) => !v);
+      }}
+      greetings={greetings}
+      activeGreetingIndex={activeGreetingIndex}
+      onSelectGreeting={handleSelectGreeting}
+      siblingsByGroup={siblingsByGroup}
+      onSwipeSwitch={handleSwipeSwitch}
+      onSwipeRegenerate={handleSwipeRegenerate}
+      onEditNode={handleEditNode}
+      onActivateBranch={handleActivateBranch}
+      devMode={devMode}
+      onInspectTurn={(turnId) => setXrayTurnId(turnId)}
+      virtualClock={virtualClock}
+      onTimeTravel={(payload) => void handleTimeTravel(payload)}
+      onOpenCreate={() => setCreateOpen(true)}
+    />
+  );
+
   return (
     <div className="relative h-dvh w-screen overflow-hidden flex bg-[var(--bg-page)] text-[var(--text-primary)]">
       {/* Left Collapsible Sidebar */}
@@ -776,82 +859,20 @@ export function App() {
         devMode={devMode}
       />
 
-      {/* Center Pure Chat Stage */}
-      <ChatStage
-        api={api}
-        companion={activeCompanion}
-        presets={presets}
-        mode={mode}
-        onChangeMode={(next) => {
-          setMode(next);
-          if (next === 'chat') {
-            setPresetDrawerOpen(false);
-            setVarsDrawerOpen(false);
-            setLorebookDrawerOpen(false);
-            if (drawerTab === 'workspace') {
-              setDrawerTab('profile');
-            }
-          } else if (next === 'writing') {
-            setPresetDrawerOpen(false);
-            setVarsDrawerOpen(false);
-          }
-        }}
-        messages={activeMessages}
-        isGenerating={isGenerating}
-        connectionStatus={connectionStatus}
-        onReconnect={() => reconnectRef.current?.()}
-        pendingTools={pendingTools}
-        onSendMessage={handleSendMessage}
-        onInterrupt={handleInterrupt}
-        onToolDecision={handleToolDecision}
-        onCorrectRecalledMemory={handleCorrectRecalledMemory}
-        drawerOpen={drawerOpen}
-        onToggleDrawer={(preferred) => {
-          setPresetDrawerOpen(false);
-          setVarsDrawerOpen(false);
-          setLorebookDrawerOpen(false);
-          if (drawerOpen && (!preferred || drawerTab === preferred)) {
-            setDrawerOpen(false);
-          } else {
-            if (preferred) setDrawerTab(preferred);
-            setDrawerOpen(true);
-          }
-        }}
-        presetDrawerOpen={presetDrawerOpen}
-        onTogglePresetDrawer={() => {
-          setDrawerOpen(false);
-          setVarsDrawerOpen(false);
-          setLorebookDrawerOpen(false);
-          setPresetDrawerOpen((v) => !v);
-        }}
-        varsDrawerOpen={varsDrawerOpen}
-        onToggleVarsDrawer={() => {
-          setDrawerOpen(false);
-          setPresetDrawerOpen(false);
-          setLorebookDrawerOpen(false);
-          setVarsDrawerOpen((v) => !v);
-        }}
-        lorebookDrawerOpen={lorebookDrawerOpen}
-        onToggleLorebookDrawer={() => {
-          setDrawerOpen(false);
-          setPresetDrawerOpen(false);
-          setVarsDrawerOpen(false);
-          setLorebookDrawerOpen((v) => !v);
-        }}
-        greetings={greetings}
-        activeGreetingIndex={activeGreetingIndex}
-        onSelectGreeting={handleSelectGreeting}
-        siblingsByGroup={siblingsByGroup}
-        onSwipeSwitch={handleSwipeSwitch}
-        onSwipeRegenerate={handleSwipeRegenerate}
-        onEditNode={handleEditNode}
-        onActivateBranch={handleActivateBranch}
-        devMode={devMode}
-        onInspectTurn={(turnId) => setXrayTurnId(turnId)}
-        virtualClock={virtualClock}
-        onTimeTravel={(payload) => void handleTimeTravel(payload)}
-        onOpenCreate={() => setCreateOpen(true)}
-      />
+      {/* Center Pure Chat Stage OR Writing Studio Left-Right Split */}
+      {mode === 'writing' && activeCompanion ? (
+        <WritingStudio
+          api={api}
+          companionId={activeCompanion.companion_id}
+          sessionId={sessionIdRef.current}
+          activeWorkspaceId={activeWorkspaceId}
+          onChangeWorkspaceId={setActiveWorkspaceId}
+          onNotify={showToast}
+          chatPane={chatStageNode}
+        />
+      ) : (
+        chatStageNode
+      )}
 
       {/* Right Slide-Over Drawer (Collapsed by default) */}
       {activeCompanionId && (

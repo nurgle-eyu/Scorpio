@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { CompanionApiClient } from '../api';
+import { useWorkspaceDocs } from '../hooks/useWorkspaceDocs';
 import type {
   AvatarPreset,
   CompanionProfile,
@@ -29,7 +30,6 @@ import type {
   MemoryItem,
   SpeakingExample,
   UserNotesWall,
-  WorkspaceSummary,
 } from '../types';
 import { AvatarImg } from './AvatarImg';
 
@@ -261,20 +261,26 @@ export function RightDrawer({
   const [editingMemText, setEditingMemText] = useState('');
   const [dreamReport, setDreamReport] = useState<string | null>(null);
 
-  // Workspace state
-  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
-  const [wsId, setWsId] = useState(activeWorkspaceId || 'story_01');
-  const [docName, setDocName] = useState('canon_sheet.md');
-  const [loadedDoc, setLoadedDoc] = useState<{
-    workspaceId: string;
-    name: string;
-    content: string;
-  } | null>(null);
-  const docRequest = useRef(0);
-  const currentDoc = loadedDoc?.workspaceId === wsId && loadedDoc.name === docName.trim()
-    ? loadedDoc
-    : null;
-  const [savingDoc, setSavingDoc] = useState(false);
+  // Workspace state (shared via useWorkspaceDocs)
+  const {
+    workspaces,
+    wsId,
+    docName,
+    setDocName,
+    currentDoc,
+    savingDoc,
+    setLoadedDoc,
+    loadWorkspaceDoc,
+    selectWorkspace,
+    saveWorkspaceDoc,
+  } = useWorkspaceDocs({
+    api,
+    companionId,
+    active: open && activeTab === 'workspace',
+    activeWorkspaceId,
+    onChangeWorkspaceId,
+    onNotify,
+  });
   const [newWsInput, setNewWsInput] = useState('');
 
   const loadProfile = async () => {
@@ -296,56 +302,12 @@ export function RightDrawer({
     }
   };
 
-  const loadWorkspaceDoc = async (workspaceId: string, name: string, emptyContent = '') => {
-    const request = ++docRequest.current;
-    try {
-      const content = await api.readWorkspaceDoc(companionId, workspaceId, name);
-      if (request === docRequest.current) {
-        setLoadedDoc({ workspaceId, name, content: content || emptyContent });
-      }
-    } catch (err) {
-      if (request === docRequest.current) {
-        onNotify(err instanceof Error ? err.message : '读取稿纸失败');
-      }
-    }
-  };
-
-  const selectWorkspace = (workspaceId: string, docs?: string[], emptyContent?: string) => {
-    const name = docs?.includes(docName.trim()) ? docName.trim() : docs?.[0] || 'canon_sheet.md';
-    setWsId(workspaceId);
-    setDocName(name);
-    setLoadedDoc(null);
-    onChangeWorkspaceId(workspaceId);
-    void loadWorkspaceDoc(workspaceId, name, emptyContent);
-  };
-
   useEffect(() => {
     if (!open || !companionId) return;
     setRawMode('none');
     void loadProfile();
     if (activeTab === 'memories') void loadMemories();
   }, [open, companionId, activeTab]);
-
-  useEffect(() => {
-    if (!open || activeTab !== 'workspace') return;
-    const request = ++docRequest.current;
-    setLoadedDoc(null);
-    api.listWorkspaces(companionId)
-      .then((list) => {
-        if (request !== docRequest.current) return;
-        setWorkspaces(list);
-        const target = activeWorkspaceId || list[0]?.workspace_id || 'story_01';
-        selectWorkspace(target, list.find((workspace) => workspace.workspace_id === target)?.docs);
-      })
-      .catch((err) => {
-        if (request === docRequest.current) {
-          onNotify(err instanceof Error ? err.message : '读取故事空间失败');
-        }
-      });
-    return () => {
-      docRequest.current++;
-    };
-  }, [api, open, companionId, activeTab]);
 
   useEffect(() => {
     if (!devMode) setRawMode('none');
@@ -1203,20 +1165,8 @@ export function RightDrawer({
                   type="button"
                   disabled={!currentDoc || savingDoc}
                   onClick={async () => {
-                    if (!currentDoc) return;
-                    setSavingDoc(true);
-                    try {
-                      await api.saveWorkspaceDoc(
-                        companionId, currentDoc.workspaceId, currentDoc.name, currentDoc.content
-                      );
-                      onNotify('故事稿纸已保存');
-                      const list = await api.listWorkspaces(companionId).catch(() => null);
-                      if (list) setWorkspaces(list);
-                    } catch (err) {
-                      onNotify(err instanceof Error ? err.message : '保存稿纸失败');
-                    } finally {
-                      setSavingDoc(false);
-                    }
+                    const ok = await saveWorkspaceDoc();
+                    if (ok) onNotify('故事稿纸已保存');
                   }}
                   className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
                 >

@@ -41,6 +41,7 @@ from companion_core.server.model_settings import (
     test_model_connectivity,
 )
 from companion_core.server.runtime import CompanionServerRuntime
+from companion_core.writing import CanonEntryProposal
 
 router = APIRouter(prefix="/api/v1", tags=["companion-api"])
 
@@ -171,6 +172,43 @@ class LoreEntryUpdateRequest(BaseModel):
     prevent_recursion: bool | None = None
     exclude_recursion: bool | None = None
     role: Literal["system", "user", "assistant"] | None = None
+
+
+class WorkspaceRewriteRequest(BaseModel):
+    passage: str
+    instruction: str = ""
+    doc_name: str = "ch01_draft.md"
+    context_before: str = ""
+    context_after: str = ""
+    deep_review: bool = False
+    session_id: str = "main_desktop"
+
+
+class RewriteDecisionRequest(BaseModel):
+    rewrite_id: str
+    action: Literal["accept", "reject"]
+    doc_name: str = "ch01_draft.md"
+    original_text: str = ""
+    revised_text: str = ""
+    updated_doc_content: str | None = None
+    apply_to_doc: bool = True
+    deep_review: bool = False
+    session_id: str = "main_desktop"
+
+
+class SyncCanonRequest(BaseModel):
+    action: Literal["propose", "confirm"] = "propose"
+    doc_name: str | None = None
+    source_text: str = ""
+    session_id: str = "main_desktop"
+    include_recent_chat: bool = True
+    proposals: list[CanonEntryProposal] = Field(default_factory=list)
+    confirmed: bool = False
+
+
+class CheckConsistencyRequest(BaseModel):
+    doc_name: str = "ch01_draft.md"
+    draft_text: str | None = None
 
 
 def _validate_id_or_400(raw: str, label: str) -> str:
@@ -1236,6 +1274,7 @@ async def list_companion_greetings(
     request: Request,
     session_id: str = Query(default="default"),
     workspace_id: str | None = Query(default=None),
+    mode: InteractionMode | None = Query(default=None),
 ) -> dict[str, Any]:
     registry: AuthRegistry = request.app.state.auth_registry
     runtime: CompanionServerRuntime = request.app.state.runtime
@@ -1246,7 +1285,9 @@ async def list_companion_greetings(
         request, registry, required_scopes=("chat", "admin", "debug"), companion_id=valid_id
     )
     _require_companion_exists(runtime, valid_id)
-    return await runtime.get_greetings(valid_id, session_id=valid_sid, workspace_id=valid_ws)
+    return await runtime.get_greetings(
+        valid_id, session_id=valid_sid, workspace_id=valid_ws, mode=mode
+    )
 
 
 @router.post("/companions/{companion_id}/greetings/select")
@@ -1283,6 +1324,7 @@ async def get_conversation_tree(
     request: Request,
     session_id: str = Query(default="default"),
     workspace_id: str | None = Query(default=None),
+    mode: InteractionMode | None = Query(default=None),
 ) -> dict[str, Any]:
     registry: AuthRegistry = request.app.state.auth_registry
     runtime: CompanionServerRuntime = request.app.state.runtime
@@ -1294,7 +1336,7 @@ async def get_conversation_tree(
     )
     _require_companion_exists(runtime, valid_id)
     return await runtime.get_conversation_tree(
-        valid_id, session_id=valid_sid, workspace_id=valid_ws
+        valid_id, session_id=valid_sid, workspace_id=valid_ws, mode=mode
     )
 
 
@@ -1533,3 +1575,139 @@ async def get_companion_regex_scripts(companion_id: str, request: Request) -> di
         "companion_id": valid_id,
         "scripts": [s.model_dump() for s in scripts],
     }
+
+
+# ------------------------------------------------------------------
+# v0.3 S3: Writing Studio (Rewrite Diff, Canon Sync & Consistency)
+# ------------------------------------------------------------------
+
+
+@router.post("/companions/{companion_id}/workspaces/{ws_id}/rewrite")
+async def rewrite_workspace_passage(
+    companion_id: str,
+    ws_id: str,
+    body: WorkspaceRewriteRequest,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_ws = _validate_id_or_400(ws_id, "workspace_id")
+    valid_sid = _validate_id_or_400(body.session_id, "session_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        return await runtime.rewrite_workspace_passage(
+            valid_id,
+            valid_ws,
+            passage=body.passage,
+            instruction=body.instruction,
+            doc_name=body.doc_name,
+            context_before=body.context_before,
+            context_after=body.context_after,
+            deep_review=body.deep_review,
+            session_id=valid_sid,
+        )
+    except (SandboxViolationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/companions/{companion_id}/workspaces/{ws_id}/rewrite/decision")
+async def record_rewrite_decision(
+    companion_id: str,
+    ws_id: str,
+    body: RewriteDecisionRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Record accept/reject objectively to user_action_events and optionally apply to draft."""
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_ws = _validate_id_or_400(ws_id, "workspace_id")
+    valid_sid = _validate_id_or_400(body.session_id, "session_id")
+    needed_scopes = (
+        ("admin",) if (body.action == "accept" and body.apply_to_doc) else ("chat", "admin")
+    )
+    authenticate_http_request(
+        request, registry, required_scopes=needed_scopes, companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        return await runtime.record_rewrite_decision(
+            valid_id,
+            valid_ws,
+            rewrite_id=body.rewrite_id,
+            action=body.action,
+            doc_name=body.doc_name,
+            original_text=body.original_text,
+            revised_text=body.revised_text,
+            updated_doc_content=body.updated_doc_content,
+            apply_to_doc=body.apply_to_doc,
+            deep_review=body.deep_review,
+            session_id=valid_sid,
+        )
+    except (SandboxViolationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/companions/{companion_id}/workspaces/{ws_id}/sync-canon")
+async def sync_workspace_canon(
+    companion_id: str,
+    ws_id: str,
+    body: SyncCanonRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Propose or confirm-write canon_sheet.md entries strictly isolated to workspace."""
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_ws = _validate_id_or_400(ws_id, "workspace_id")
+    valid_sid = _validate_id_or_400(body.session_id, "session_id")
+    needed_scopes = ("admin",) if body.action == "confirm" else ("chat", "admin", "debug")
+    authenticate_http_request(
+        request, registry, required_scopes=needed_scopes, companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        return await runtime.sync_workspace_canon(
+            valid_id,
+            valid_ws,
+            action=body.action,
+            doc_name=body.doc_name,
+            source_text=body.source_text,
+            session_id=valid_sid,
+            include_recent_chat=body.include_recent_chat,
+            proposals=body.proposals,
+            confirmed=body.confirmed,
+        )
+    except (SandboxViolationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/companions/{companion_id}/workspaces/{ws_id}/check-consistency")
+async def check_workspace_consistency(
+    companion_id: str,
+    ws_id: str,
+    body: CheckConsistencyRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Scan workspace chapter draft against canon_sheet.md for contradictions."""
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_ws = _validate_id_or_400(ws_id, "workspace_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin", "debug"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        return await runtime.check_workspace_consistency(
+            valid_id,
+            valid_ws,
+            doc_name=body.doc_name,
+            draft_text=body.draft_text,
+        )
+    except (SandboxViolationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

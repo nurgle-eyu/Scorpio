@@ -353,28 +353,28 @@ export function ChatStage({
             </>
           )}
           {(mode === 'rp' || mode === 'writing') && (
-            <>
-              <button
-                type="button"
-                onClick={onToggleLorebookDrawer}
-                className={`h-8 px-3 rounded-full border text-[12.5px] font-medium whitespace-nowrap flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  lorebookDrawerOpen
-                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'border-[var(--border-warm)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-soft)] text-[var(--text-primary)]'
-                }`}
-              >
-                <BookMarked className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>世界书</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onToggleDrawer('workspace')}
-                className="h-8 px-3 rounded-full border border-[var(--border-warm)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-soft)] text-[12.5px] font-medium whitespace-nowrap text-[var(--text-primary)] flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>故事稿纸</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={onToggleLorebookDrawer}
+              className={`h-8 px-3 rounded-full border text-[12.5px] font-medium whitespace-nowrap flex items-center gap-1.5 transition-colors cursor-pointer ${
+                lorebookDrawerOpen
+                  ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-warm)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-soft)] text-[var(--text-primary)]'
+              }`}
+            >
+              <BookMarked className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>世界书</span>
+            </button>
+          )}
+          {mode === 'rp' && (
+            <button
+              type="button"
+              onClick={() => onToggleDrawer('workspace')}
+              className="h-8 px-3 rounded-full border border-[var(--border-warm)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-soft)] text-[12.5px] font-medium whitespace-nowrap text-[var(--text-primary)] flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>故事稿纸</span>
+            </button>
           )}
           <button
             type="button"
@@ -517,9 +517,11 @@ export function ChatStage({
               )}
 
               <div className="pt-2 flex flex-wrap justify-center gap-2">
-                {(mode === 'writing' || mode === 'rp'
-                  ? ['帮我一起理一理这一章的冲突', '我们从雨夜书店这一幕开始吧']
-                  : ['今天忙完总算能歇一会儿了', '刚泡了杯热茶，你在干嘛呀？']
+                {(mode === 'writing'
+                  ? ['帮我拆解这一章的戏剧冲突与节奏', '一起梳理人物动机和下一幕伏笔']
+                  : mode === 'rp'
+                    ? ['我们从雨夜书店这一幕开始吧', '推演接下来可能发生的分支剧情']
+                    : ['今天忙完总算能歇一会儿了', '刚泡了杯热茶，你在干嘛呀？']
                 ).map((prompt) => (
                   <button
                     key={prompt}

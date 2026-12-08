@@ -751,8 +751,8 @@ class RegexPipeline:
         extra_scripts: Sequence[RegexScript] = (),
     ) -> DualViewResult:
         """Produce `raw_content` (unchanged for DB/LLM) and safe `display_content` (for UI)."""
-        # Minimal companion chat mode keeps plain bubbles (no HTML status bars)
-        if mode == InteractionMode.CHAT:
+        # Only RP mode applies ST regex HTML status-bar cards; CHAT & WRITING stay clean
+        if mode != InteractionMode.RP:
             return DualViewResult(
                 raw_content=raw_content,
                 display_content=raw_content,
