@@ -90,17 +90,24 @@ def compute_prefix_diff(
     compared_to_turn_id: str | None = None,
 ) -> PrefixDiffReport:
     """Compute exact item-level diff for Segment 1 and Segment 2 across consecutive turns."""
-    curr_map: dict[tuple[str, str], PrefixItemDigest] = {
-        (d.segment, d.item_id): d for d in curr_digests
-    }
+    def index_items(
+        items: Sequence[PrefixItemDigest],
+    ) -> dict[tuple[str, str, int], PrefixItemDigest]:
+        # Imported cards can repeat an entry ID. Match each occurrence independently.
+        indexed = {}
+        occurrences: dict[tuple[str, str], int] = {}
+        for item in items:
+            key = (item.segment, item.item_id)
+            ordinal = occurrences.get(key, 0)
+            indexed[(*key, ordinal)] = item
+            occurrences[key] = ordinal + 1
+        return indexed
 
+    previous_items = index_items(prev_digests)
+    current_items = index_items(curr_digests)
     changed: list[PrefixDiffEntry] = []
-    seen: set[tuple[str, str]] = set()
-
-    for d in prev_digests:
-        key = (d.segment, d.item_id)
-        seen.add(key)
-        curr = curr_map.get(key)
+    for key, d in previous_items.items():
+        curr = current_items.get(key)
         if curr is None:
             changed.append(
                 PrefixDiffEntry(
@@ -128,9 +135,8 @@ def compute_prefix_diff(
                 )
             )
 
-    for d in curr_digests:
-        key = (d.segment, d.item_id)
-        if key not in seen:
+    for key, d in current_items.items():
+        if key not in previous_items:
             changed.append(
                 PrefixDiffEntry(
                     segment=d.segment,
@@ -143,6 +149,26 @@ def compute_prefix_diff(
                     curr_len=d.length,
                 )
             )
+
+    for segment in ("static_prefix", "semi_static_hot"):
+        previous = [key for key in previous_items if key[0] == segment and key in current_items]
+        common = [key for key in current_items if key[0] == segment and key in previous_items]
+        for old_key, new_key in zip(previous, common, strict=True):
+            if old_key != new_key:
+                old = previous_items[old_key]
+                moved = current_items[old_key]
+                changed.append(
+                    PrefixDiffEntry(
+                        segment=old.segment,
+                        item_id=old.item_id,
+                        label=moved.label,
+                        change_type="moved",
+                        prev_sha256=old.sha256,
+                        curr_sha256=moved.sha256,
+                        prev_len=old.length,
+                        curr_len=moved.length,
+                    )
+                )
 
     seg1_stable = not any(c.segment == "static_prefix" for c in changed)
     seg2_stable = not any(c.segment == "semi_static_hot" for c in changed)

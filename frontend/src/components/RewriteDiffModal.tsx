@@ -27,6 +27,7 @@ interface RewriteDiffModalProps {
   initialInstruction?: string;
   selectionRange?: { start: number; end: number } | null;
   fullDocContent: string;
+  savedDocContent: string;
   onAccepted: (revisedText: string, updatedDocContent?: string) => void;
   onRejected?: () => void;
   onNotify: (msg: string) => void;
@@ -60,6 +61,7 @@ export function RewriteDiffModal({
   initialInstruction = '',
   selectionRange = null,
   fullDocContent,
+  savedDocContent,
   onAccepted,
   onRejected,
   onNotify,
@@ -155,6 +157,7 @@ export function RewriteDiffModal({
         original_text: result.original_text,
         revised_text: finalText,
         updated_doc_content: nextDoc,
+        expected_doc_content: savedDocContent,
         apply_to_doc: true,
         deep_review: result.deep_review,
         session_id: sessionId,

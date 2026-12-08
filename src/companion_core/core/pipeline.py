@@ -397,6 +397,18 @@ class CompanionPipeline:
             limit=self.config.memory.recent_window_turns * 2,
         )
 
+        if recent_messages_override is not None:
+            recent_msgs = list(recent_messages_override)
+        else:
+            recent_msgs = [
+                ChatMessage(
+                    role=m.role,
+                    content=m.content,
+                    turn_id=m.turn_id,
+                )
+                for m in recent_raw
+            ]
+
         constant_lore: list[LoreEntry] = []
         if self.character_engine is not None and self.config.features.character_lorebook:
             constant_lore = self.character_engine.get_constant_lore(
@@ -413,7 +425,7 @@ class CompanionPipeline:
                 turn.companion_id,
                 turn.merged_content,
                 token_budget=self.config.character.lorebook_token_budget,
-                recent_texts=[m.content for m in recent_raw],
+                recent_texts=[m.content for m in recent_msgs],
                 workspace_vars=effective_ws_vars,
                 session_key=f"{turn.session_id}:{turn.scope}",
                 diagnostics=lore_diag,
@@ -428,18 +440,6 @@ class CompanionPipeline:
         await self._run_stage("before_context_assemble", ctx)
 
         # Stage 5: before_llm_request
-        if recent_messages_override is not None:
-            recent_msgs = list(recent_messages_override)
-        else:
-            recent_msgs = [
-                ChatMessage(
-                    role=m.role,
-                    content=m.content,
-                    turn_id=m.turn_id,
-                )
-                for m in recent_raw
-            ]
-
         active_preset: PresetBundle | None = preset_override
         if active_preset is None and self.preset_manager is not None:
             active_preset = self.preset_manager.resolve_active_preset(

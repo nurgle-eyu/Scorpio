@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from companion_core.core.types import (
+    ChatMessage,
     ConversationNode,
     MemoryEdgeRecord,
     MemoryItemRecord,
@@ -305,6 +306,24 @@ class SQLiteMemoryStore:
             )
             for r in rows
         ]
+
+    def get_legacy_window(self, session_id: str, scope: str, limit: int) -> list[ChatMessage]:
+        """Read the tail of raw history that predates the first tree-backed turn."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT role, content, turn_id FROM raw_messages
+                WHERE session_id = ? AND scope = ?
+                  AND rowid < COALESCE((
+                    SELECT MIN(r.rowid) FROM conversation_nodes n
+                    JOIN raw_messages r ON r.turn_id = n.turn_id || ':user'
+                    WHERE n.session_id = ? AND n.scope = ?
+                  ), 9223372036854775807)
+                ORDER BY rowid DESC LIMIT ?
+                """,
+                (session_id, scope, session_id, scope, limit),
+            ).fetchall()
+        return [ChatMessage(**dict(row)) for row in reversed(rows)]
 
     def get_recent_raw_messages(
         self, scope: str, session_id: str | None = None, limit: int = 24

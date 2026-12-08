@@ -6,8 +6,10 @@ import asyncio
 import contextlib
 import json
 import re
+import sqlite3
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from companion_core.core.types import CompanionState, HotMemorySnapshot
@@ -50,6 +52,10 @@ _TERM_EXTRACT_RE = re.compile(
     r"(?:称呼|昵称|名字|暗号|外号|角色名|人物|主角)[：:]\s*([^\n，。,；;（）()]+)"
 )
 _QUOTED_TERM_RE = re.compile(r"[「『“\"]([\u4e00-\u9fffA-Za-z0-9_-]{2,16})[」』”\"]")
+
+
+class WorkspaceConflictError(ValueError):
+    """A conditional workspace write no longer matches the document on disk."""
 
 
 class SoulBundleManager:
@@ -311,12 +317,37 @@ class SoulBundleManager:
         return path.read_text(encoding="utf-8")
 
     def write_workspace_doc(
-        self, companion_id: str, workspace_id: str, filename: str, content: str
+        self,
+        companion_id: str,
+        workspace_id: str,
+        filename: str,
+        content: str,
+        *,
+        expected_content: str | None = None,
+        create_only: bool = False,
     ) -> Path:
         """Write a workspace document strictly isolated from USER.md / MEMORY.md."""
-        path = self.resolve_workspace_file(companion_id, workspace_id, filename)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        # Resolve the workspace under the lock too: on Windows another worker may
+        # create the missing directory while Path.resolve() is traversing it.
+        db_path = self.index_db_path(companion_id)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            path = self.resolve_workspace_file(companion_id, workspace_id, filename)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if create_only and path.exists():
+                raise WorkspaceConflictError("章节已存在，请选择其他文件名。")
+            if expected_content is not None:
+                current = path.read_text(encoding="utf-8") if path.exists() else ""
+                if current != expected_content:
+                    raise WorkspaceConflictError("稿件已发生变化，请重新读取后再提交。")
+            with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                temp_path = Path(tmp.name)
+            try:
+                temp_path.write_text(content, encoding="utf-8")
+                temp_path.replace(path)
+            finally:
+                temp_path.unlink(missing_ok=True)
         return path
 
     def append_archive_record(

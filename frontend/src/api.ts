@@ -450,13 +450,14 @@ export class CompanionApiClient {
     companionId: string,
     wsId: string,
     name: string,
-    content: string
+    content: string,
+    options: { create_only?: boolean; expected_content?: string } = {}
   ): Promise<void> {
     await this.request(
       `/api/v1/companions/${encodeURIComponent(companionId)}/workspaces/${encodeURIComponent(wsId)}/docs/${encodeURIComponent(name)}`,
       {
         method: 'PUT',
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, ...options }),
       }
     );
   }
@@ -609,7 +610,8 @@ export class CompanionApiClient {
     companionId: string,
     greetingIndex: number,
     sessionId: string,
-    workspaceId?: string
+    workspaceId?: string,
+    mode?: InteractionMode
   ): Promise<{ active_index: number; tree: ConversationTreePayload; state: Record<string, unknown> }> {
     return this.request(
       `/api/v1/companions/${encodeURIComponent(companionId)}/greetings/select`,
@@ -617,6 +619,7 @@ export class CompanionApiClient {
         method: 'POST',
         body: JSON.stringify({
           greeting_index: greetingIndex,
+          mode,
           session_id: sessionId,
           workspace_id: workspaceId || null,
         }),
@@ -782,6 +785,7 @@ export class CompanionApiClient {
       doc_name?: string;
       original_text?: string;
       revised_text?: string;
+      expected_doc_content?: string;
       updated_doc_content?: string;
       apply_to_doc?: boolean;
       deep_review?: boolean;

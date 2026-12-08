@@ -96,7 +96,7 @@ class PrefixDiffEntry(BaseModel):
     segment: Literal["static_prefix", "semi_static_hot"]
     item_id: str
     label: str
-    change_type: Literal["added", "removed", "modified"]
+    change_type: Literal["added", "removed", "modified", "moved"]
     prev_sha256: str | None = None
     curr_sha256: str | None = None
     prev_len: int = 0

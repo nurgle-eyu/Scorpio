@@ -223,7 +223,7 @@ export function WritingStudio({
       const applied = await api.confirmCanonSync(companionId, wsId, chosen);
       setCanonProposal(null);
       if (docName.trim() === 'canon_sheet.md') {
-        setDocContent(applied.canon_sheet_md);
+        setDocContent(applied.canon_sheet_md, true);
       }
       onNotify(`已确认写入 ${applied.added_count} 条新设定到 canon_sheet.md`);
     } catch (err) {
@@ -261,11 +261,11 @@ export function WritingStudio({
     const raw = newDocInput.trim();
     if (!raw) return;
     const safeName = raw.endsWith('.md') || raw.endsWith('.txt') ? raw : `${raw}.md`;
+    const initialBody = `# ${safeName.replace(/\.(md|txt)$/i, '')}\n\n`;
+    if (!(await saveWorkspaceDoc(initialBody, safeName, true))) return;
     setDocName(safeName);
     setShowNewDocInput(false);
     setNewDocInput('');
-    const initialBody = `# ${safeName.replace(/\.(md|txt)$/i, '')}\n\n`;
-    await saveWorkspaceDoc(initialBody, safeName);
     await loadWorkspaceDoc(wsId, safeName, initialBody);
     onNotify(`已创建章节文档 ${safeName}`);
   };
@@ -687,9 +687,10 @@ export function WritingStudio({
         initialInstruction={rewriteTarget.instruction}
         selectionRange={rewriteTarget.range}
         fullDocContent={activeContent}
+        savedDocContent={currentDoc?.savedContent ?? ''}
         onAccepted={(_revisedText, updatedDocContent) => {
           if (updatedDocContent !== undefined) {
-            setDocContent(updatedDocContent);
+            setDocContent(updatedDocContent, true);
           }
         }}
         onNotify={onNotify}

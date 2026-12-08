@@ -30,6 +30,7 @@ from companion_core.character.profile_codec import (
 )
 from companion_core.core.mvu import MVUValidationError
 from companion_core.core.types import InteractionMode, LoreEntry, VarPatch
+from companion_core.memory.bundle import WorkspaceConflictError
 from companion_core.presets.st_importer import MAX_PRESET_BYTES, PresetImportError
 from companion_core.safety.sandbox import SandboxViolationError, validate_identifier
 from companion_core.server.auth import AuthRegistry, authenticate_http_request
@@ -85,6 +86,11 @@ class FileUpdateRequest(BaseModel):
     content: str
 
 
+class WorkspaceFileUpdateRequest(FileUpdateRequest):
+    create_only: bool = False
+    expected_content: str | None = None
+
+
 class RetractRequest(BaseModel):
     reason: str = "user_manual_retract"
 
@@ -115,6 +121,7 @@ class ActivePresetRequest(BaseModel):
 
 
 class SelectGreetingRequest(BaseModel):
+    mode: InteractionMode | None = None
     greeting_index: int = Field(ge=0)
     session_id: str = "default"
     workspace_id: str | None = None
@@ -123,12 +130,12 @@ class SelectGreetingRequest(BaseModel):
 class SwipeNodeRequest(BaseModel):
     action: Literal["switch", "regenerate"] = "switch"
     swipe_index: int | None = Field(default=None, ge=0)
-    mode: InteractionMode = InteractionMode.RP
+    mode: InteractionMode | None = None
 
 
 class EditNodeRequest(BaseModel):
     content: str
-    mode: InteractionMode = InteractionMode.RP
+    mode: InteractionMode | None = None
     regenerate: bool = True
 
 
@@ -190,6 +197,7 @@ class RewriteDecisionRequest(BaseModel):
     doc_name: str = "ch01_draft.md"
     original_text: str = ""
     revised_text: str = ""
+    expected_doc_content: str | None = None
     updated_doc_content: str | None = None
     apply_to_doc: bool = True
     deep_review: bool = False
@@ -970,7 +978,7 @@ async def write_workspace_doc(
     companion_id: str,
     ws_id: str,
     name: str,
-    body: FileUpdateRequest,
+    body: WorkspaceFileUpdateRequest,
     request: Request,
 ) -> dict[str, Any]:
     registry: AuthRegistry = request.app.state.auth_registry
@@ -983,7 +991,17 @@ async def write_workspace_doc(
     _require_companion_exists(runtime, valid_id)
 
     try:
-        runtime.bundle.write_workspace_doc(valid_id, valid_ws, name, body.content)
+        await asyncio.to_thread(
+            runtime.bundle.write_workspace_doc,
+            valid_id,
+            valid_ws,
+            name,
+            body.content,
+            create_only=body.create_only,
+            expected_content=body.expected_content,
+        )
+    except WorkspaceConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except SandboxViolationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"companion_id": valid_id, "workspace_id": valid_ws, "name": name, "saved": True}
@@ -1311,6 +1329,7 @@ async def select_companion_greeting(
         return await runtime.select_greeting(
             valid_id,
             body.greeting_index,
+            mode=body.mode,
             session_id=valid_sid,
             workspace_id=valid_ws,
         )
@@ -1644,10 +1663,13 @@ async def record_rewrite_decision(
             original_text=body.original_text,
             revised_text=body.revised_text,
             updated_doc_content=body.updated_doc_content,
+            expected_doc_content=body.expected_doc_content,
             apply_to_doc=body.apply_to_doc,
             deep_review=body.deep_review,
             session_id=valid_sid,
         )
+    except WorkspaceConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (SandboxViolationError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

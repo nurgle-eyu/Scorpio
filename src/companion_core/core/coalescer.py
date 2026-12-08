@@ -10,6 +10,14 @@ from companion_core.core.clock import VirtualClock
 from companion_core.core.types import CoalescedTurn, IncomingMessage, InteractionMode
 
 
+def conversation_scope(workspace_id: str | None, mode: InteractionMode | None = None) -> str:
+    if workspace_id:
+        return f"workspace:{workspace_id}"
+    if mode in (InteractionMode.RP, InteractionMode.WRITING):
+        return "workspace:default"
+    return "character"
+
+
 @dataclass
 class _PendingBatch:
     messages: list[IncomingMessage] = field(default_factory=list)
@@ -28,18 +36,12 @@ class TurnCoalescer:
     ) -> None:
         self.debounce_ms = debounce_ms
         self.clock = clock or VirtualClock()
-        self._batches: dict[tuple[str, str], _PendingBatch] = {}
-        self._last_turn_time: dict[tuple[str, str], str] = {}
+        self._batches: dict[tuple[str, str, str, InteractionMode], _PendingBatch] = {}
+        self._last_turn_time: dict[tuple[str, str, str, InteractionMode], str] = {}
 
-    @staticmethod
-    def _resolve_scope(msg: IncomingMessage) -> str:
-        if msg.workspace_id:
-            return f"workspace:{msg.workspace_id}"
-        if msg.mode in (InteractionMode.RP, InteractionMode.WRITING):
-            return "workspace:default"
-        return "character"
-
-    def _build_turn(self, key: tuple[str, str], messages: list[IncomingMessage]) -> CoalescedTurn:
+    def _build_turn(
+        self, key: tuple[str, str, str, InteractionMode], messages: list[IncomingMessage]
+    ) -> CoalescedTurn:
         first = messages[0]
         last = messages[-1]
         now = last.received_at or self.clock.now(first.companion_id)
@@ -52,7 +54,7 @@ class TurnCoalescer:
             turn_id=f"turn_{uuid.uuid4().hex[:12]}",
             companion_id=first.companion_id,
             session_id=first.session_id,
-            scope=self._resolve_scope(last),
+            scope=conversation_scope(last.workspace_id, last.mode),
             mode=last.mode,
             merged_content=merged,
             raw_msg_ids=[m.msg_id for m in messages],
@@ -60,7 +62,7 @@ class TurnCoalescer:
             elapsed_since_last_sec=elapsed,
         )
 
-    def _flush_key(self, key: tuple[str, str]) -> None:
+    def _flush_key(self, key: tuple[str, str, str, InteractionMode]) -> None:
         batch = self._batches.pop(key, None)
         if batch is None or not batch.messages:
             return
@@ -86,7 +88,12 @@ class TurnCoalescer:
         or `None` for earlier burst messages absorbed into the same CoalescedTurn.
         When `debounce_ms <= 0`, returns immediately without coalescing delay.
         """
-        key = (message.companion_id, message.session_id)
+        key = (
+            message.companion_id,
+            message.session_id,
+            conversation_scope(message.workspace_id, message.mode),
+            message.mode,
+        )
         if self.debounce_ms <= 0:
             return self._build_turn(key, [message])
 
@@ -111,4 +118,6 @@ class TurnCoalescer:
 
     def flush_now(self, companion_id: str, session_id: str) -> None:
         """Immediately flush any buffered messages for the given session."""
-        self._flush_key((companion_id, session_id))
+        for key in list(self._batches):
+            if key[:2] == (companion_id, session_id):
+                self._flush_key(key)

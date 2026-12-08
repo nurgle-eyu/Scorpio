@@ -13,7 +13,7 @@ import json
 import random
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -276,6 +276,16 @@ class LorebookEngine:
         self.scan_depth = scan_depth
         self._sessions: dict[tuple[str, str], _LoreSessionState] = {}
 
+    def restore_session(self, companion_id: str, session_key: str, snapshot: dict | None) -> None:
+        if snapshot is None:
+            self.reset_session(companion_id, session_key)
+        else:
+            self._sessions[companion_id, session_key] = _LoreSessionState(
+                turn_counter=snapshot["turn_counter"],
+                sticky_until=dict(snapshot["sticky_until"]),
+                cooldown_until=dict(snapshot["cooldown_until"]),
+            )
+
     def reset_session(self, companion_id: str, session_key: str | None = None) -> None:
         """Reset sticky/cooldown/delay counters for a session (or all sessions of a companion)."""
         if session_key is None:
@@ -516,6 +526,8 @@ class LorebookEngine:
                         sess_state.cooldown_until[eid] = end_active + entry.cooldown
 
         if diagnostics is not None:
+            if sess_state is not None:
+                diagnostics["scheduler"] = asdict(sess_state)
             diagnostics.update(
                 {
                     "turn_index": eff_turn,

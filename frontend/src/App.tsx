@@ -576,7 +576,8 @@ export function App() {
           activeCompanionId,
           index,
           sessionIdRef.current,
-          activeWorkspaceScope
+          activeWorkspaceScope,
+          mode
         );
         setActiveGreetingIndex(res.active_index);
         applyTreeToMessages(activeCompanionId, res.tree);
@@ -585,7 +586,7 @@ export function App() {
         showToast(err instanceof Error ? err.message : '切换开场白失败');
       }
     },
-    [api, activeCompanionId, activeWorkspaceScope, applyTreeToMessages, showToast]
+    [api, activeCompanionId, activeWorkspaceScope, mode, applyTreeToMessages, showToast]
   );
 
   const handleSwipeSwitch = useCallback(

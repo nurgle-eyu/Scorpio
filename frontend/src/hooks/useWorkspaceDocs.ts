@@ -6,6 +6,7 @@ export interface LoadedWorkspaceDoc {
   workspaceId: string;
   name: string;
   content: string;
+  savedContent: string;
 }
 
 interface UseWorkspaceDocsOptions {
@@ -63,6 +64,7 @@ export function useWorkspaceDocs({
             workspaceId,
             name: cleanName,
             content: content || emptyContent,
+            savedContent: content,
           });
         }
       } catch (err) {
@@ -130,21 +132,35 @@ export function useWorkspaceDocs({
     };
   }, [api, active, companionId]);
 
-  const setDocContent = useCallback((nextContent: string) => {
-    setLoadedDoc((prev) => (prev ? { ...prev, content: nextContent } : prev));
+  const setDocContent = useCallback((nextContent: string, persisted = false) => {
+    setLoadedDoc((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        content: nextContent,
+        savedContent: persisted ? nextContent : prev.savedContent,
+      };
+    });
   }, []);
 
   const saveWorkspaceDoc = useCallback(
-    async (overrideContent?: string, overrideDocName?: string) => {
+    async (overrideContent?: string, overrideDocName?: string, createOnly = false) => {
       const targetDocName = (overrideDocName || currentDoc?.name || docName).trim();
       const targetWs = currentDoc?.workspaceId || wsId;
       const contentToSave = overrideContent !== undefined ? overrideContent : currentDoc?.content;
       if (!companionId || !targetWs || !targetDocName || contentToSave === undefined) return false;
       setSavingDoc(true);
       try {
-        await api.saveWorkspaceDoc(companionId, targetWs, targetDocName, contentToSave);
+        await api.saveWorkspaceDoc(companionId, targetWs, targetDocName, contentToSave, {
+          create_only: createOnly,
+          expected_content: createOnly ? undefined : currentDoc?.savedContent,
+        });
         if (targetDocName === docName.trim() && targetWs === wsId) {
-          setLoadedDoc({ workspaceId: targetWs, name: targetDocName, content: contentToSave });
+          setLoadedDoc((prev) =>
+            prev?.workspaceId === targetWs && prev.name === targetDocName
+              ? { ...prev, savedContent: contentToSave }
+              : prev
+          );
         }
         const list = await api.listWorkspaces(companionId).catch(() => null);
         if (list) setWorkspaces(list);

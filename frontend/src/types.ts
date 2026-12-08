@@ -167,7 +167,7 @@ export interface PrefixDiffEntry {
   segment: 'static_prefix' | 'semi_static_hot';
   item_id: string;
   label: string;
-  change_type: 'added' | 'removed' | 'modified';
+  change_type: 'added' | 'removed' | 'modified' | 'moved';
   prev_sha256?: string | null;
   curr_sha256?: string | null;
   prev_len: number;

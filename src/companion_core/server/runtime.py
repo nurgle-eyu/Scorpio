@@ -19,7 +19,7 @@ from companion_core.character.creator import ConversationalCharacterCreator
 from companion_core.character.engine import Phase2CharacterEngine
 from companion_core.config import AppConfig, ModelsConfig
 from companion_core.core.clock import VirtualClock
-from companion_core.core.coalescer import TurnCoalescer
+from companion_core.core.coalescer import TurnCoalescer, conversation_scope
 from companion_core.core.mvu import (
     resolve_effective_workspace_vars,
     validate_workspace_scope,
@@ -45,7 +45,7 @@ from companion_core.core.types import (
 )
 from companion_core.llm.router import HeterogeneousModelRouter
 from companion_core.mcp.bridge import StandardMCPBridge
-from companion_core.memory.bundle import SoulBundleManager
+from companion_core.memory.bundle import SoulBundleManager, WorkspaceConflictError
 from companion_core.memory.engine import LocalMemoryEngine
 from companion_core.presets.builtin_presets import PresetManager
 from companion_core.safety.crisis_guard import MentalCrisisGuardMiddleware
@@ -293,10 +293,6 @@ class CompanionServerRuntime:
             },
         )
 
-    @staticmethod
-    def _scope_for_workspace(workspace_id: str | None) -> str:
-        return f"workspace:{workspace_id}" if workspace_id else "character"
-
     def _serialize_tree_node(
         self,
         companion_id: str,
@@ -471,7 +467,7 @@ class CompanionServerRuntime:
         workspace_id: str | None = None,
         mode: InteractionMode | None = None,
     ) -> dict[str, Any]:
-        scope = self._scope_for_workspace(workspace_id)
+        scope = conversation_scope(workspace_id, mode)
         eff_mode = mode if mode is not None else (
             InteractionMode.RP if scope.startswith("workspace:") else InteractionMode.CHAT
         )
@@ -517,10 +513,11 @@ class CompanionServerRuntime:
         *,
         session_id: str = "default",
         workspace_id: str | None = None,
+        mode: InteractionMode | None = None,
     ) -> dict[str, Any]:
-        scope = self._scope_for_workspace(workspace_id)
+        scope = conversation_scope(workspace_id, mode)
         greetings = await asyncio.to_thread(read_companion_greetings, self.bundle, companion_id)
-        if scope.startswith("workspace:"):
+        if mode == InteractionMode.RP or (mode is None and scope.startswith("workspace:")):
             for g in greetings:
                 dual = self.character.render_dual_view(
                     companion_id, str(g["content"]), mode=InteractionMode.RP
@@ -570,7 +567,9 @@ class CompanionServerRuntime:
                     (n.state_version for n in reversed(new_path) if n.state_version is not None),
                     baseline_ver,
                 )
-                restored_state = await self.state_manager.rollback(companion_id, target_ver)
+                restored_state = await self.state_manager.rollback(
+                    companion_id, target_ver, scope=scope
+                )
                 chosen_node = chosen_existing
             else:
                 chosen_node = ConversationNode(
@@ -592,7 +591,7 @@ class CompanionServerRuntime:
                 )
                 cur_state = await self.state_manager.get_current(companion_id)
                 restored_state = (
-                    await self.state_manager.rollback(companion_id, baseline_ver)
+                    await self.state_manager.rollback(companion_id, baseline_ver, scope=scope)
                     if cur_state.version != baseline_ver
                     else cur_state
                 )
@@ -617,7 +616,7 @@ class CompanionServerRuntime:
                     ),
                 )
 
-            tree = await self._build_tree_payload(companion_id, session_id, scope)
+            tree = await self._build_tree_payload(companion_id, session_id, scope, mode=mode)
             return {
                 "greeting": greetings[greeting_index],
                 "active_index": greeting_index,
@@ -634,7 +633,7 @@ class CompanionServerRuntime:
         workspace_id: str | None = None,
         mode: InteractionMode | None = None,
     ) -> dict[str, Any]:
-        scope = self._scope_for_workspace(workspace_id)
+        scope = conversation_scope(workspace_id, mode)
         return await self._build_tree_payload(companion_id, session_id, scope, mode=mode)
 
     # ------------------------------------------------------------------
@@ -681,6 +680,7 @@ class CompanionServerRuntime:
         doc_name: str = "ch01_draft.md",
         original_text: str = "",
         revised_text: str = "",
+        expected_doc_content: str | None = None,
         updated_doc_content: str | None = None,
         apply_to_doc: bool = True,
         deep_review: bool = False,
@@ -695,29 +695,32 @@ class CompanionServerRuntime:
         saved_doc = False
         new_doc_content: str | None = None
         if action == "accept" and apply_to_doc:
-            if updated_doc_content is not None:
+            if updated_doc_content is not None and expected_doc_content is not None:
                 new_doc_content = updated_doc_content
             else:
-                current_doc = await asyncio.to_thread(
+                # Older clients can safely replace one unambiguous passage on the latest draft.
+                current = await asyncio.to_thread(
                     self.bundle.read_workspace_doc, companion_id, workspace_id, doc_name
                 )
-                if original_text and original_text in current_doc:
-                    new_doc_content = current_doc.replace(original_text, revised_text, 1)
-                elif revised_text.strip():
-                    new_doc_content = (
-                        (current_doc.rstrip() + "\n\n" + revised_text.strip() + "\n")
-                        if current_doc.strip()
-                        else revised_text.strip() + "\n"
-                    )
-            if new_doc_content is not None:
-                await asyncio.to_thread(
-                    self.bundle.write_workspace_doc,
-                    companion_id,
-                    workspace_id,
-                    doc_name,
-                    new_doc_content,
-                )
-                saved_doc = True
+                if expected_doc_content is None:
+                    expected_doc_content = current
+                if original_text and current.count(original_text) == 1:
+                    new_doc_content = current.replace(original_text, revised_text, 1)
+                elif not current and not original_text:
+                    new_doc_content = revised_text
+                else:
+                    raise WorkspaceConflictError("原选段已变化或不唯一，请重新选择。")
+                if updated_doc_content is not None and updated_doc_content != new_doc_content:
+                    raise WorkspaceConflictError("整篇写回需要与磁盘稿件匹配的基准版本。")
+            await asyncio.to_thread(
+                self.bundle.write_workspace_doc,
+                companion_id,
+                workspace_id,
+                doc_name,
+                new_doc_content,
+                expected_content=expected_doc_content,
+            )
+            saved_doc = True
 
         event_type = "rewrite_accepted" if action == "accept" else "rewrite_rejected"
         now_iso = self.clock.now_iso(companion_id)
@@ -837,7 +840,7 @@ class CompanionServerRuntime:
             )
             if target_state_version is not None:
                 restored_state = await self.state_manager.rollback(
-                    companion_id, target_state_version
+                    companion_id, target_state_version, scope=target.scope
                 )
             else:
                 restored_state = await self.state_manager.get_current(companion_id)
@@ -859,7 +862,7 @@ class CompanionServerRuntime:
         *,
         action: str = "switch",
         swipe_index: int | None = None,
-        mode: InteractionMode = InteractionMode.RP,
+        mode: InteractionMode | None = None,
         state_proposal: StateChangeProposal | None = None,
     ) -> dict[str, Any]:
         """Switch to a sibling swipe (with state rollback) or regenerate a new assistant swipe."""
@@ -868,6 +871,8 @@ class CompanionServerRuntime:
         if target is None:
             raise KeyError(f"Conversation node '{node_id}' not found.")
 
+        if mode is None:
+            mode = InteractionMode.CHAT if target.scope == "character" else InteractionMode.RP
         lock_key = f"{companion_id}:{target.session_id}"
         async with self._get_session_lock(lock_key), self._track_turn(companion_id):
             if action == "switch":
@@ -906,7 +911,9 @@ class CompanionServerRuntime:
                     None,
                 )
                 if target_ver is not None:
-                    restored_state = await self.state_manager.rollback(companion_id, target_ver)
+                    restored_state = await self.state_manager.rollback(
+                        companion_id, target_ver, scope=target.scope
+                    )
                 else:
                     restored_state = await self.state_manager.get_current(companion_id)
 
@@ -943,6 +950,8 @@ class CompanionServerRuntime:
 
             if action != "regenerate":
                 raise ValueError(f"Unsupported swipe action: {action!r}")
+            if target.scope == "character" and mode != InteractionMode.CHAT:
+                raise ValueError("RP and writing require a workspace branch.")
             if target.role != "assistant" or target.parent_node_id is None:
                 raise ValueError(
                     "Only assistant reply nodes with a user parent can be regenerated."
@@ -956,13 +965,14 @@ class CompanionServerRuntime:
 
             # Roll back state to the exact pre-turn state version bound to parent_user
             if parent_user.state_version is not None:
-                await self.state_manager.rollback(companion_id, parent_user.state_version)
+                await self.state_manager.rollback(
+                    companion_id, parent_user.state_version, scope=target.scope
+                )
 
             ancestors = await asyncio.to_thread(store.get_path_to_node, parent_user.node_id)
-            history_before_user = [
-                ChatMessage(role=n.role, content=n.content, turn_id=n.turn_id)
-                for n in ancestors[:-1]
-            ]
+            history_before_user = await self._branch_history(
+                companion_id, target.session_id, target.scope, ancestors[:-1]
+            )
 
             t0 = time.perf_counter()
             now = self.clock.now(companion_id)
@@ -1040,7 +1050,7 @@ class CompanionServerRuntime:
         node_id: str,
         new_content: str,
         *,
-        mode: InteractionMode = InteractionMode.RP,
+        mode: InteractionMode | None = None,
         regenerate: bool = True,
         state_proposal: StateChangeProposal | None = None,
     ) -> dict[str, Any]:
@@ -1054,6 +1064,10 @@ class CompanionServerRuntime:
         if orig is None:
             raise KeyError(f"Conversation node '{node_id}' not found.")
 
+        if mode is None:
+            mode = InteractionMode.CHAT if orig.scope == "character" else InteractionMode.RP
+        if orig.scope == "character" and mode != InteractionMode.CHAT:
+            raise ValueError("RP and writing require a workspace branch.")
         lock_key = f"{companion_id}:{orig.session_id}"
         async with self._get_session_lock(lock_key), self._track_turn(companion_id):
             now = self.clock.now(companion_id)
@@ -1071,7 +1085,9 @@ class CompanionServerRuntime:
                 if parent_state_ver is None:
                     parent_state_ver = orig.state_version
                 if parent_state_ver is not None:
-                    await self.state_manager.rollback(companion_id, parent_state_ver)
+                    await self.state_manager.rollback(
+                        companion_id, parent_state_ver, scope=orig.scope
+                    )
                 pre_ver = await self.state_manager.ensure_snapshot(
                     companion_id, reason="edit_user_pre_snapshot"
                 )
@@ -1102,10 +1118,9 @@ class CompanionServerRuntime:
                         if orig.parent_node_id is not None
                         else []
                     )
-                    history_before = [
-                        ChatMessage(role=n.role, content=n.content, turn_id=n.turn_id)
-                        for n in ancestors
-                    ]
+                    history_before = await self._branch_history(
+                        companion_id, orig.session_id, orig.scope, ancestors
+                    )
                     t0 = time.perf_counter()
                     tid = f"turn_{uuid.uuid4().hex[:12]}"
                     turn = CoalescedTurn(
@@ -1191,7 +1206,9 @@ class CompanionServerRuntime:
             await self._persist_tree_node(companion_id, edited_node, deactivate_siblings=True)
             cur_state = await self.state_manager.get_current(companion_id)
             if orig.state_version is not None and cur_state.version != orig.state_version:
-                cur_state = await self.state_manager.rollback(companion_id, orig.state_version)
+                cur_state = await self.state_manager.rollback(
+                    companion_id, orig.state_version, scope=orig.scope
+                )
             tree = await self._build_tree_payload(companion_id, orig.session_id, orig.scope)
             return {
                 "edited_node": edited_node.model_dump(),
@@ -1200,6 +1217,36 @@ class CompanionServerRuntime:
                 "tree": tree,
                 "trace_summary": None,
             }
+
+    async def _branch_history(
+        self,
+        companion_id: str,
+        session_id: str,
+        scope: str,
+        path: list[ConversationNode],
+    ) -> list[ChatMessage]:
+        limit = self.config.memory.recent_window_turns * 2
+        recent = [
+            ChatMessage(role=n.role, content=n.content, turn_id=n.turn_id) for n in path[-limit:]
+        ]
+        if len(recent) < limit:
+            store = self.memory.get_store(companion_id)
+            legacy = await asyncio.to_thread(
+                store.get_legacy_window, session_id, scope, limit - len(recent)
+            )
+            recent = legacy + recent
+
+        if self.config.features.character_lorebook:
+            last_turn = next(
+                (n.turn_id for n in reversed(path) if n.role == "assistant" and n.turn_id), None
+            )
+            trace = self.get_trace(companion_id, last_turn) if last_turn else None
+            diagnostics = (trace or {}).get("metadata", {}).get("lore_diagnostics", {})
+            scheduler = diagnostics.get("scheduler")
+            self.character.lorebook.restore_session(
+                companion_id, f"{session_id}:{scope}", scheduler
+            )
+        return recent
 
     async def run_turn(
         self,
@@ -1228,16 +1275,12 @@ class CompanionServerRuntime:
                 prev_iso = cur_state.last_interaction_at
             elapsed = self.clock.elapsed_seconds(prev_iso, now)
 
-            scope = self._scope_for_workspace(workspace_id)
+            scope = conversation_scope(workspace_id, mode)
             store = self.memory.get_store(companion_id)
             active_path = await asyncio.to_thread(store.get_active_path, session_id, scope)
-            recent_override: list[ChatMessage] | None = None
-            if active_path:
-                limit = self.config.memory.recent_window_turns * 2
-                recent_override = [
-                    ChatMessage(role=n.role, content=n.content, turn_id=n.turn_id)
-                    for n in active_path[-limit:]
-                ]
+            recent_override = await self._branch_history(
+                companion_id, session_id, scope, active_path
+            )
 
             pre_state_version = await self.state_manager.ensure_snapshot(
                 companion_id, reason="turn_pre_snapshot"

@@ -279,7 +279,9 @@ class LocalStateManager:
                 notes="; ".join(notes),
             )
 
-    async def rollback(self, companion_id: str, version: int) -> CompanionState:
+    async def rollback(
+        self, companion_id: str, version: int, *, scope: str | None = None
+    ) -> CompanionState:
         """Roll back companion state to a historical snapshot version (Append-Only)."""
         async with self._get_lock(companion_id):
             store = self.memory.get_store(companion_id)
@@ -295,6 +297,18 @@ class LocalStateManager:
 
             raw_json = snap["state_json"]
             restored = CompanionState.model_validate(json.loads(raw_json))
+            if scope is not None:
+                current = await asyncio.to_thread(self._read_state_sync, companion_id)
+                for historical, live in (
+                    (restored.workspace_vars, current.workspace_vars),
+                    (restored.var_schemas, current.var_schemas),
+                ):
+                    if scope in historical:
+                        live[scope] = historical[scope]
+                    else:
+                        live.pop(scope, None)
+                restored.workspace_vars = current.workspace_vars
+                restored.var_schemas = current.var_schemas
             now_iso = self.clock.now_iso(companion_id)
             restored.updated_at = now_iso
 
