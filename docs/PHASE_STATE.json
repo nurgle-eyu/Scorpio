@@ -3,9 +3,9 @@
   "tech_stack": "python3.11+uv+fastapi+pydantic_v2+sqlite_fts5_jieba_vec",
   "auto_handoff_enabled": true,
   "requested_execution_policy": "turbo",
-  "stop_after_phase": "phase_4",
-  "current_phase": "phase_4",
-  "overall_status": "all_completed",
+  "stop_after_phase": "v03_s3",
+  "current_phase": "v03_s1",
+  "overall_status": "running",
   "phases": {
     "phase_0": {
       "title": "内核骨架、本地底座与 Mock 全链路闭环",
@@ -57,7 +57,34 @@
       "exit_gate_passed": true,
       "commit_sha": "24b789e",
       "handoff_conversation_id": null
+    },
+    "v03_s1": {
+      "title": "v0.3 S1: 模块化预设引擎、对话树分支状态回滚与多开场白",
+      "status": "in_progress",
+      "next_phase": "v03_s2",
+      "requires_real_api_keys": false,
+      "exit_gate_passed": false,
+      "commit_sha": null,
+      "handoff_conversation_id": null
+    },
+    "v03_s2": {
+      "title": "v0.3 S2: 双视图正则、DOMPurify 纯 HTML 状态栏、MVU 双轨状态机与高阶世界书",
+      "status": "pending",
+      "next_phase": "v03_s3",
+      "requires_real_api_keys": false,
+      "exit_gate_passed": false,
+      "commit_sha": null,
+      "handoff_conversation_id": null
+    },
+    "v03_s3": {
+      "title": "v0.3 S3: 写作工坊左右分栏、单步/深度改稿 Diff 台与设定一致性检查",
+      "status": "pending",
+      "next_phase": null,
+      "requires_real_api_keys": false,
+      "exit_gate_passed": false,
+      "commit_sha": null,
+      "handoff_conversation_id": null
     }
   },
-  "last_updated": "2026-12-06T04:41:20+00:00"
+  "last_updated": "2026-12-08T11:02:00+00:00"
 }
