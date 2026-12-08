@@ -194,6 +194,44 @@
 - **终态停机**：
   - 已将 `docs/PHASE_STATE.json` 置为 `overall_status: "all_completed"`（`commit_sha: "24b789e"`），自动开发链正式收口，未调用 `CreateConversation`。
 
+## v0.3 S1：模块化预设引擎、对话树分支状态回滚与多开场白
+
+- **完成时间**：2026-12-08T19:23:00+08:00
+- **交付提交**：`bcf27ea`
+- **核心交付物与关键路径**：
+  - **模块化预设引擎与 3 套官方内置预设**：
+    - `src/companion_core/presets/{__init__,schema,builtin_presets,st_importer,compiler,cot_cleaner}.py` 与 `global/presets/{companion_natural,theater_narrative,writing_coauthor}.json`；
+    - 支持 2 类 SillyTavern Completion Preset JSON 导入（通用结构化预设 + 高模块化多开关预设），保留 `prompts[]` / `prompt_order[]` / 采样参数 / 条目开关 / `depth` 插楼与可选 `assistant` prefill 消除/合并兼容；
+    - 严格中立导入器（仅做 JSON 结构、体积与 `<script>` 安全校验，无关键词内容审查），激活自定义/导入预设时接管框架提示词段，不再硬塞旧 `_MODE_GUIDELINES`；
+    - 白名单宏替换（`{{char}}`/`{{user}}`/`{{date}}`/`{{time}}`），含时间宏的静态条目自动归位至 Segment 3（`dynamic_inject`），保障 Segment 1/2 缓存字节稳定；
+    - `<thinking>` / `<cot>` / `<thought>` 严格**仅剥离清洗**，不存储 `cot_content`，正文、库与记忆 0 残留。
+  - **精确 Prefix Diff 诊断与路由增强**：
+    - `src/companion_core/core/types.py`、`src/companion_core/llm/context_assembler.py`、`src/companion_core/llm/router.py`、`src/companion_core/core/pipeline.py`；
+    - 在 `ContextBundle` 与 X-Ray Trace 中记录 Segment 1 / Segment 2 条目级 SHA-256 哈希，并在相邻轮次精确报告发生变动的分段与条目 ID（不做模糊评分）；
+    - `bundle_to_chat_messages()` 支持按 `depth` 精准插楼（位于 Segment 4，不污染前两段）及采样参数覆盖。
+  - **对话树（DAG）、分支状态同步回滚与多开场白**：
+    - `src/companion_core/memory/sqlite_store.py`、`src/companion_core/memory/engine.py`、`src/companion_core/core/state_manager.py`、`src/companion_core/character/card_importer.py`、`src/companion_core/server/{runtime,routes_api,routes_ws}.py`；
+    - 保持 `raw_messages` 100% Append-Only 不动，新增 `conversation_nodes` 与客观事件表 `user_action_events`（仅记录 `swipe_switched`/`rewrite_accepted`/`rewrite_rejected`/`memory_retracted`，并支持 G6 删库重建恢复）；
+    - 每个助手节点绑定提交后的 `state_version`，切换 Swipe 或切回旧分支时同步调用 `StateManager.rollback()` 精准恢复该分支时刻的 `state.json`；
+    - `card_importer.py` 保留并暴露 `first_mes` 与 `alternate_greetings`，新增 `companions/examples/theater_showcase/` 剧场示例卡（含 3 个开场白与基础世界书）；
+    - 新增带完整鉴权与沙箱校验的预设、开场白与对话树 REST API（`/api/v1/presets*`、`/greetings*`、`/tree*`）。
+  - **前端交付与静态构建**：
+    - `frontend/src/components/PresetDrawer.tsx`（仅 `rp` 模式展示，陪伴模式保持极简隐藏，支持切换预设、导入 ST JSON、勾选条目开关）；
+    - `frontend/src/components/ChatStage.tsx`（多开场白左右切换、消息楼层 Swipe 重生成/切换、编辑楼层与分支回溯）；
+    - `frontend/src/components/XRayModal.tsx`（精确 Prefix Diff 诊断定位展示）；
+    - `frontend/src/{types,api,App}.tsx` 及重新构建的 `web/{app.js,styles.css}`。
+  - **测试夹具与验收套件**：
+    - `tests/fixtures/{st_preset_general,st_preset_modular}.json` 与 `tests/v03/test_s1_presets_and_tree.py`。
+- **实际运行验证结果**：
+  - `uv run ruff check .`：All checks passed!（0 错误）
+  - `uv run pytest -v`：**106 passed in 143.86s**（Phase 0–5 原有 100 项 + `v03_s1` 6 项，0 失败，0 跳过）
+  - `frontend` `npm run build`（`tsc --noEmit && vite build`）：0 错误，构建产物同步输出至 `web/`
+  - Exit Gate 专项核验全部通过：2 类 ST 预设 JSON 导入生效与框架接管、段 1/段 2 字节稳定且 Prefix Diff 精确报出人为改动条目、`<thinking>`/`<cot>` 0 残留、切换旧分支/Swipe 后 `state.json` 精准回滚到对应版本、多开场白切换生效。
+- **下一阶段（`v03_s2`）重点提醒**：
+  - 承接 `v03_s1` 的预设引擎、对话树 DAG + `state_version` 回滚机制与 `theater_showcase` 基础卡。
+  - 重点落地：双视图正则管线（`regex_pipeline.py`，带 ReDoS 防护）、前端 `RichMessageRenderer.tsx`（DOMPurify 严格白名单纯 HTML/CSS 状态栏 + 声明式快捷选项）、`StateManager` 双轨 MVU 变量（`workspace_vars` + `var_schemas`，强制走 `propose_and_commit()`、随分支回滚、G2 0% 污染现实记忆）、`LorebookEngine` 递归/Sticky/Cooldown/受控 AST 条件求值（禁用 `eval()`）与 `depth` 插楼，并补全 `theater_showcase` 样卡与 3 类目标样卡对抗测试。
+
+
 
 
 
