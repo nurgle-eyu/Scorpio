@@ -271,6 +271,35 @@
   - `v03_s3` 为 v0.3 最后一站（`stop_after_phase: "v03_s3"`），聚焦写作工坊重构：后端 `src/companion_core/writing/{rewriter,canon_sync,consistency}.py`（默认单步极速改稿仅 1 次 LLM 调用 + 中英文词级 Diff、可选 Critic→Rewriter 深度审稿开关、人工确认 `canon_sheet.md` 同步提案、章节一致性检查、采纳/拒绝写入 `user_action_events`）与 REST API，前端 `WritingStudio.tsx` 左右分栏工作台（复用 `RightDrawer.tsx` 工作区读写逻辑）与 `RewriteDiffModal.tsx`。
   - **终态收口要求**：`v03_s3` 全部 Exit Gate 通过并完成本地提交后，将 `docs/PHASE_STATE.json` 标记为 `all_completed` 并**终止自动交接**，向用户输出完整 v0.3 交付总结。
 
+## v0.3 S3：写作工坊左右分栏、单步/深度改稿 Diff 台与设定一致性检查（v0.3 终态收尾）
+
+- **完成时间**：2026-12-08T20:36:30+08:00
+- **交付提交**：`c0dac5b`
+- **核心交付物与关键路径**：
+  - **写作工坊后端引擎（`src/companion_core/writing/`）**：
+    - `src/companion_core/writing/{__init__,rewriter,canon_sync,consistency}.py`；
+    - `rewriter.py`：基于 `jieba` 克隆分词器的无损中英文词级分词与 Diff 算法（`tokenize_for_diff` + `compute_word_diff`），支持**默认单步极速改稿**（严格 1 次 `"writing"` 槽位 LLM 调用，遵循四段 Prompt Cache 顺序）与**可选深度审稿开关**（Critic 结构化 Rubric 审查 OOC / 设定矛盾 / 节奏问题 → Rewriter 针对性改稿，共 2 次 LLM 调用）；
+    - `canon_sync.py`：从隔离 `workspace:<ws_id>` 对话与草稿抽取人物/地点/规则/时间线提案，**强制人工确认**（`action="confirm", confirmed=True`）后写入 `canon_sheet.md`，严守 G2 零污染现实记忆；
+    - `consistency.py`：混合确定性规则扫描（左右方位、人物年龄、时间跨度、频段/层数、否定禁忌反转、人物性格 OOC 冲突）与 `"writing"` 槽位 LLM 语义校对，对干净文档零误报并精准检出构造矛盾。
+  - **服务端 API 与模式分离**：
+    - `src/companion_core/server/{runtime,routes_api}.py`、`src/companion_core/character/regex_pipeline.py`；
+    - 新增带完整鉴权与沙箱校验的写作工坊 REST API：`/api/v1/companions/{id}/workspaces/{ws_id}/rewrite`、`/rewrite/decision`（客观记录 `rewrite_accepted`/`rewrite_rejected` 至 `user_action_events` 并支持 G6 删库重建恢复）、`/sync-canon`、`/check-consistency`；
+    - 彻底区分 `writing` 与 `rp`：Prompt 视角（`writing_coauthor` 协作编剧 vs `theater_narrative` 角色扮演）、模型槽位（`"writing"` vs `"chat"`）、禁止 RP 正则状态栏注入写作视图。
+  - **前端左右分栏写作工坊与改稿 Diff 弹窗**：
+    - `frontend/src/hooks/useWorkspaceDocs.ts`（抽离共享工作区文档读写 Hook，供 `RightDrawer.tsx` 与 `WritingStudio.tsx` 共同复用）；
+    - `frontend/src/components/WritingStudio.tsx`（切换至 `writing` 模式自动呈现左构思对话 / 右正文与 `canon_sheet.md` 直改分栏工作台，集成选段改稿、设定同步人工确认卡片与一致性检查跳转修复）；
+    - `frontend/src/components/RewriteDiffModal.tsx`（选中段落呼出改稿、单步/深度审稿切换、Critic Rubric 意见展示、中英文词级 Diff 高亮与一键采纳写回/放弃反馈）；
+    - `frontend/src/{types,api,App}.tsx`、`frontend/src/components/{ChatStage,RightDrawer}.tsx` 及重新构建同步的 `web/{index.html,app.js,styles.css}`。
+  - **验收测试套件**：`tests/v03/test_s3_writing_studio.py`（6 项全链、安全、RBAC、G2/G6 与静态构建检验）。
+- **实际运行验证结果**：
+  - `uv run ruff check . examples/`：All checks passed!（0 错误）
+  - `frontend` `npm run build`（`tsc --noEmit && vite build`）：0 错误，构建产物同步输出至 `web/`
+  - `uv run pytest -v`：**119 passed in 147.99s**（Phase 0–5 原有 100 项 + `v03_s1` 6 项 + `v03_s2` 7 项 + `v03_s3` 6 项，0 失败，0 跳过）
+  - Exit Gate 专项核验全部通过：`writing` 与 `rp` 视角/槽位/布局彻底区分、默认单步改稿严格 1 次 LLM 调用并输出无损词级 Diff、深度审稿成功检出构造的设定矛盾、设定同步强制人工确认且 0% 污染现实记忆（G2）、采纳/拒绝改稿客观写入 `user_action_events` 并在 G6 重建后完整保留。
+- **终态停机**：
+  - 已将 `docs/PHASE_STATE.json` 置为 `overall_status: "all_completed"`（`current_phase: "v03_s3"`，`commit_sha: "c0dac5b"`），v0.3 超级融合计划（`v03_s1 → v03_s2 → v03_s3`）全量收尾完成，**终止自动开新对话**。
+
+
 
 
 
