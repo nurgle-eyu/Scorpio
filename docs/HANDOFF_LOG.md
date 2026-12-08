@@ -231,6 +231,46 @@
   - 承接 `v03_s1` 的预设引擎、对话树 DAG + `state_version` 回滚机制与 `theater_showcase` 基础卡。
   - 重点落地：双视图正则管线（`regex_pipeline.py`，带 ReDoS 防护）、前端 `RichMessageRenderer.tsx`（DOMPurify 严格白名单纯 HTML/CSS 状态栏 + 声明式快捷选项）、`StateManager` 双轨 MVU 变量（`workspace_vars` + `var_schemas`，强制走 `propose_and_commit()`、随分支回滚、G2 0% 污染现实记忆）、`LorebookEngine` 递归/Sticky/Cooldown/受控 AST 条件求值（禁用 `eval()`）与 `depth` 插楼，并补全 `theater_showcase` 样卡与 3 类目标样卡对抗测试。
 
+## v0.3 S2：双视图正则、DOMPurify 纯 HTML 状态栏、MVU 双轨状态机与高阶世界书
+
+- **完成时间**：2026-12-08T20:19:00+08:00
+- **交付提交**：`59009b4`
+- **核心交付物与关键路径**：
+  - **双视图正则管线与 ReDoS/XSS 纵深防御**：
+    - `src/companion_core/character/regex_pipeline.py`、`src/companion_core/character/card_importer.py`、`src/companion_core/character/engine.py`；
+    - 提取并执行 CCv2/CCv3 `extensions.regex_scripts`（支持 `/pattern/flags`、`$1`/`{{match}}`/`trimStrings`/`markdownOnly`/`promptOnly`），强制静态 ReDoS 防护与输出长度上限；
+    - 实现 `raw_content`（原样存库与送模型）与 `display_content`（服务端严格白名单 HTML/CSS 清洗 + 提取声明式快捷选项按钮）双视图；陪伴模式（`chat`）保持纯文本简洁气泡。
+  - **MVU 双轨状态机与 G2 硬隔离**：
+    - `src/companion_core/core/mvu.py`、`src/companion_core/core/types.py`、`src/companion_core/core/state_manager.py`、`src/companion_core/core/pipeline.py`、`src/companion_core/llm/context_assembler.py`；
+    - `CompanionState` 向后兼容新增 `workspace_vars` 与 `var_schemas`（强制仅限 `workspace:<id>` 作用域，拒绝 `character` 作用域写入）；`StateChangeProposal` 新增 `var_patches` 与 `var_schemas`，全部经 `LocalStateManager.propose_and_commit()` 做 JSON Schema 类型/边界/枚举校验、事务快照与分支回滚联动；
+    - 自动解析 RP 回复中的 `<mvu_update>` 补丁并从展示视图剥离，工作区变量严格注入段 3（`dynamic_inject`），0% 污染现实 `USER.md`/`MEMORY.md` 与前两段缓存。
+  - **高阶 LorebookEngine 与受控 AST 条件求值器**：
+    - `src/companion_core/character/condition_eval.py`、`src/companion_core/character/lorebook.py`；
+    - 禁用 `eval()`/`exec()`，基于 Python AST 严格白名单实现变量条件求值（100% 拦截 `__import__`/属性反射/函数调用/推导式/超大幂运算逃逸）；
+    - 支持递归触发（`max_recursion_depth=3` 强制防环 + `prevent_recursion`/`exclude_recursion`）、`Sticky` / `Cooldown` / `Delay` / `Probability` 会话级调度，以及精确 `depth` 插楼（落入 `ContextBundle.depth_injections` 段 4，不破坏段 1/段 2 字节稳定）。
+  - **服务端 API、官方示例卡升级与 3 类样卡夹具**：
+    - `src/companion_core/server/{runtime,routes_api,routes_ws}.py`（新增带鉴权的 `/workspaces/{ws_id}/vars`、`GET/POST/PUT/DELETE /lorebook*`、`/regex-scripts`，WS 与对话树同步返回 `display_content` 与 `quick_actions`）；
+    - 完善 `companions/examples/theater_showcase/{character,lorebook,state,regex_scripts}.json`；
+    - 新增 3 类标准目标样卡夹具：`tests/fixtures/card_type1_greetings_lorebook.json`、`card_type2_regex_statusbar.json`、`card_type3_mvu_schema.json`。
+  - **前端剧场三件套与静态构建**：
+    - `frontend/package.json`（引入 `dompurify` 与 `@types/dompurify`）；
+    - `frontend/src/components/RichMessageRenderer.tsx`（`rp` 模式 Markdown + DOMPurify 严格白名单纯 HTML/CSS 状态栏渲染与声明式快捷选项点击发送，禁 `<script>`/`on*`/`javascript:`/外联 CSS `url()`；`chat` 模式保持简洁气泡）；
+    - `frontend/src/components/VarsPanel.tsx`（MVU 变量实时查看与调试修正，提交走 `StateManager` 单一入口）；
+    - `frontend/src/components/LorebookManager.tsx`（分组筛选、缓存段位提示、启停、增删与 AST 条件校验）；
+    - `frontend/src/{types,api,App}.tsx`、`frontend/src/components/ChatStage.tsx` 及重新构建同步的 `web/{app.js,styles.css}`。
+  - **验收与安全对抗测试**：`tests/v03/test_s2_theater_mvu_lorebook.py`。
+- **实际运行验证结果**：
+  - `uv run ruff check . examples/`：All checks passed!（0 错误）
+  - `uv run pytest -v`：**113 passed in 146.91s**（Phase 0–5 原有 100 项 + `v03_s1` 6 项 + `v03_s2` 7 项，0 失败，0 跳过）
+  - `frontend` `npm run build`（`tsc --noEmit && vite build`）：0 错误，构建产物同步输出至 `web/`
+  - Exit Gate 专项核验全部通过：
+    - 3 类目标样卡（多开场白高密世界书、双视图正则纯 HTML 状态栏、MVU Schema 变量卡）及 `theater_showcase` 端到端导入并在 `rp` 模式跑通；
+    - XSS（14 条向量）、ReDoS（10 条向量）与 `eval()` AST 逃逸（16 条向量）对抗拦截率均为 **100%**；
+    - RP MVU 变量 **0%** 污染现实 `USER.md`/`MEMORY.md`（G2），切对话分支与 Swipe 重生成时 `workspace_vars` 精准回滚；`depth=1/2` 世界书插楼下段 1/段 2 保持 100% 字节一致。
+- **下一阶段（`v03_s3`）重点提醒**：
+  - `v03_s3` 为 v0.3 最后一站（`stop_after_phase: "v03_s3"`），聚焦写作工坊重构：后端 `src/companion_core/writing/{rewriter,canon_sync,consistency}.py`（默认单步极速改稿仅 1 次 LLM 调用 + 中英文词级 Diff、可选 Critic→Rewriter 深度审稿开关、人工确认 `canon_sheet.md` 同步提案、章节一致性检查、采纳/拒绝写入 `user_action_events`）与 REST API，前端 `WritingStudio.tsx` 左右分栏工作台（复用 `RightDrawer.tsx` 工作区读写逻辑）与 `RewriteDiffModal.tsx`。
+  - **终态收口要求**：`v03_s3` 全部 Exit Gate 通过并完成本地提交后，将 `docs/PHASE_STATE.json` 标记为 `all_completed` 并**终止自动交接**，向用户输出完整 v0.3 交付总结。
+
 
 
 
