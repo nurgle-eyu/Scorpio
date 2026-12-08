@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import random
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from companion_core.character.anti_repetition import AntiRepetitionMonitor
 from companion_core.character.card_importer import import_character_card
 from companion_core.character.lorebook import LorebookEngine
 from companion_core.character.pacing import split_multi_bubbles
 from companion_core.character.persona_engine import Phase1CharacterEngine
+from companion_core.character.regex_pipeline import DualViewResult, RegexPipeline
 from companion_core.character.relationship import RelationshipEvolutionEngine
 from companion_core.config import AppConfig
 from companion_core.core.types import (
@@ -41,6 +44,7 @@ class Phase2CharacterEngine:
             max_entries=config.character.import_limits.max_lore_entries,
             scan_depth=config.character.lorebook_scan_depth,
         )
+        self.regex = RegexPipeline(bundle_manager)
         self.relationship = RelationshipEvolutionEngine(
             friction_enabled=config.features.relationship_friction,
         )
@@ -92,6 +96,12 @@ class Phase2CharacterEngine:
         token_budget: int,
         *,
         recent_texts: Sequence[str] = (),
+        workspace_vars: Mapping[str, Any] | None = None,
+        session_key: str | None = None,
+        turn_index: int | None = None,
+        max_recursion_depth: int = 3,
+        rng: random.Random | None = None,
+        diagnostics: dict[str, Any] | None = None,
     ) -> list[LoreEntry]:
         if not self.config.features.character_lorebook:
             return []
@@ -100,6 +110,29 @@ class Phase2CharacterEngine:
             text,
             token_budget,
             recent_texts=recent_texts,
+            workspace_vars=workspace_vars,
+            session_key=session_key,
+            turn_index=turn_index,
+            max_recursion_depth=max_recursion_depth,
+            rng=rng,
+            diagnostics=diagnostics,
+        )
+
+    def render_dual_view(
+        self,
+        companion_id: str,
+        raw_content: str,
+        *,
+        mode: InteractionMode = InteractionMode.RP,
+        depth: int = 0,
+        is_edit: bool = False,
+    ) -> DualViewResult:
+        return self.regex.render_dual_view(
+            companion_id,
+            raw_content,
+            mode=mode,
+            depth=depth,
+            is_edit=is_edit,
         )
 
     def build_persona_blocks(

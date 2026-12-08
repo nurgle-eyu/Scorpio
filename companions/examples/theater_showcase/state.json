@@ -7,6 +7,124 @@
   "relationship_stage": "acquaintance",
   "trust_level": 0.5,
   "open_conflicts": [],
+  "workspace_vars": {
+    "workspace:mist_harbor": {
+      "location": "玻璃花房钟表铺",
+      "fog_density": 40,
+      "clue_count": 1,
+      "trust_score": 25,
+      "lantern_lit": true,
+      "collected_items": [
+        "焦边船票"
+      ]
+    }
+  },
+  "var_schemas": {
+    "default": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "location": {
+          "type": "string",
+          "maxLength": 64,
+          "default": "玻璃花房钟表铺",
+          "label": "当前地点",
+          "description": "雾港剧场当前所在场景位置"
+        },
+        "fog_density": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 40,
+          "label": "海雾浓度",
+          "description": "雾港海雾百分比（0-100）"
+        },
+        "clue_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 1,
+          "label": "已获线索",
+          "description": "失踪档案与十三响钟楼的线索总数"
+        },
+        "trust_score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 25,
+          "label": "同行信赖",
+          "description": "沈清晏对旅人的临时协作信赖值"
+        },
+        "lantern_lit": {
+          "type": "boolean",
+          "default": true,
+          "label": "风灯状态",
+          "description": "煤气风灯是否点亮"
+        },
+        "collected_items": {
+          "type": "array",
+          "maxItems": 16,
+          "default": [
+            "焦边船票"
+          ],
+          "label": "随身证物",
+          "description": "当前收集的关键证物列表"
+        }
+      }
+    },
+    "workspace:mist_harbor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "location": {
+          "type": "string",
+          "maxLength": 64,
+          "default": "玻璃花房钟表铺",
+          "label": "当前地点",
+          "description": "雾港剧场当前所在场景位置"
+        },
+        "fog_density": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 40,
+          "label": "海雾浓度",
+          "description": "雾港海雾百分比（0-100）"
+        },
+        "clue_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20,
+          "default": 1,
+          "label": "已获线索",
+          "description": "失踪档案与十三响钟楼的线索总数"
+        },
+        "trust_score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 25,
+          "label": "同行信赖",
+          "description": "沈清晏对旅人的临时协作信赖值"
+        },
+        "lantern_lit": {
+          "type": "boolean",
+          "default": true,
+          "label": "风灯状态",
+          "description": "煤气风灯是否点亮"
+        },
+        "collected_items": {
+          "type": "array",
+          "maxItems": 16,
+          "default": [
+            "焦边船票"
+          ],
+          "label": "随身证物",
+          "description": "当前收集的关键证物列表"
+        }
+      }
+    }
+  },
   "last_interaction_at": null,
   "updated_at": null
 }

@@ -160,13 +160,18 @@ async def companion_ws(
             for bubble in ctx.output_bubbles:
                 if bubble.bubble_index > 0 and bubble.delay_ms > 0:
                     await asyncio.sleep(min(bubble.delay_ms, 50) / 1000.0)
+                disp = (
+                    bubble.display_content
+                    if bubble.display_content is not None
+                    else bubble.content
+                )
                 if not streamed_any or bubble.bubble_index > 0:
                     await safe_send(
                         {
                             "type": "bubble_delta",
                             "turn_id": turn_id,
                             "bubble_index": bubble.bubble_index,
-                            "delta": bubble.content,
+                            "delta": disp,
                         }
                     )
                 await safe_send(
@@ -175,6 +180,7 @@ async def companion_ws(
                         "turn_id": turn_id,
                         "bubble_index": bubble.bubble_index,
                         "content": bubble.content,
+                        "display_content": disp,
                     }
                 )
             recalled_notes = [
@@ -191,6 +197,13 @@ async def companion_ws(
                     "type": "turn_completed",
                     "turn_id": turn_id,
                     "bubbles": [bubble.content for bubble in ctx.output_bubbles],
+                    "display_bubbles": [
+                        bubble.display_content
+                        if bubble.display_content is not None
+                        else bubble.content
+                        for bubble in ctx.output_bubbles
+                    ],
+                    "quick_actions": ctx.quick_actions,
                     "tree": trace.get("tree"),
                     "trace_summary": {
                         "turn_id": trace["turn_id"],

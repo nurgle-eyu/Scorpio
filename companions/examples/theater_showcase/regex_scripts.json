@@ -1,0 +1,28 @@
+{
+  "scripts": [
+    {
+      "script_id": "mist_status_bar",
+      "name": "雾港状态栏纯 HTML/CSS 卡片",
+      "find_regex": "/\\[STATUS\\|地点=([^|\\]]+)\\|雾浓=([^|\\]]+)\\|线索=([^|\\]]+)\\|信赖=([^|\\]]+)\\]/g",
+      "replace_string": "<section class=\"cc-status-card\" data-status=\"mist-harbor\" style=\"border-radius: 12px; padding: 10px 12px; margin-top: 8px; border: 1px solid rgba(120,120,140,0.28); background-color: rgba(120,120,140,0.06);\"><div style=\"font-size: 12px; font-weight: 600; margin-bottom: 6px;\">🕯️ 雾港现场状态</div><div style=\"display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px;\"><span data-key=\"location\">📍 $1</span><span data-key=\"fog\">🌫️ 雾浓 $2</span><span data-key=\"clues\">🔎 线索 $3</span><span data-key=\"trust\">🤝 信赖 $4</span></div></section>",
+      "trim_strings": [],
+      "placement": ["ai_output"],
+      "disabled": false,
+      "markdown_only": true,
+      "prompt_only": false,
+      "run_on_edit": true
+    },
+    {
+      "script_id": "mist_quick_actions",
+      "name": "雾港声明式快捷选项按钮",
+      "find_regex": "/\\[ACTION\\|([^|\\]]+)\\|([^\\]]+)\\]/g",
+      "replace_string": "<button type=\"button\" class=\"cc-quick-btn\" data-quick-action=\"$2\" data-label=\"$1\" style=\"margin: 4px 6px 0 0; padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(120,120,140,0.35); font-size: 12px; cursor: pointer;\">▸ $1</button>",
+      "trim_strings": [],
+      "placement": ["ai_output"],
+      "disabled": false,
+      "markdown_only": true,
+      "prompt_only": false,
+      "run_on_edit": true
+    }
+  ]
+}

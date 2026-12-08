@@ -8,6 +8,11 @@ from typing import TYPE_CHECKING, Literal
 
 from companion_core.config import AppConfig
 from companion_core.core.clock import VirtualClock
+from companion_core.core.mvu import (
+    MVUValidationError,
+    extract_mvu_patches_from_reply,
+    resolve_effective_workspace_vars,
+)
 from companion_core.core.protocols import MCPBridge, MiddlewareHook, ModelRouter
 from companion_core.core.state_manager import LocalStateManager
 from companion_core.core.types import (
@@ -398,12 +403,22 @@ class CompanionPipeline:
                 turn.companion_id,
                 token_budget=self.config.character.lorebook_token_budget,
             )
+            effective_ws_vars: dict[str, object] = {}
+            if ctx.state is not None and turn.scope.startswith("workspace:"):
+                effective_ws_vars, _ = resolve_effective_workspace_vars(
+                    ctx.state.workspace_vars, ctx.state.var_schemas, turn.scope
+                )
+            lore_diag: dict[str, object] = {}
             matched_lore = self.character_engine.match_lorebook(
                 turn.companion_id,
                 turn.merged_content,
                 token_budget=self.config.character.lorebook_token_budget,
                 recent_texts=[m.content for m in recent_raw],
+                workspace_vars=effective_ws_vars,
+                session_key=f"{turn.session_id}:{turn.scope}",
+                diagnostics=lore_diag,
             )
+            ctx.metadata["lore_diagnostics"] = lore_diag
             existing_lore_ids = {e.entry_id for e in ctx.triggered_lore}
             for entry in matched_lore:
                 if entry.entry_id not in existing_lore_ids:
@@ -530,8 +545,30 @@ class CompanionPipeline:
             ctx.raw_assistant_text = safe_text
             ctx.metadata["g4_secret_redacted"] = True
 
+        # Dual-view regex rendering (`raw_content` -> DB/LLM; `display_content` -> sanitized UI)
+        ctx.display_assistant_text = ctx.raw_assistant_text
+        dual_view_changed = False
+        if self.character_engine is not None:
+            dual_res = self.character_engine.render_dual_view(
+                turn.companion_id,
+                ctx.raw_assistant_text,
+                mode=turn.mode,
+            )
+            ctx.display_assistant_text = dual_res.display_content
+            ctx.quick_actions = dual_res.quick_actions
+            dual_view_changed = dual_res.display_content != ctx.raw_assistant_text
+            if dual_res.applied_script_ids or dual_res.skipped_unsafe_ids or dual_res.has_rich_html:
+                ctx.metadata["dual_view"] = {
+                    "applied_script_ids": dual_res.applied_script_ids,
+                    "skipped_unsafe_ids": dual_res.skipped_unsafe_ids,
+                    "has_rich_html": dual_res.has_rich_html,
+                    "quick_actions": dual_res.quick_actions,
+                }
+
         # Guards & CoT stripper inspect the whole reply, including tags split across chunks.
-        if on_text_delta is not None and not (cot_stripped or g1_corrected or g4_redacted):
+        if on_text_delta is not None and not (
+            cot_stripped or g1_corrected or g4_redacted or dual_view_changed
+        ):
             for chunk in model_chunks:
                 if chunk:
                     await on_text_delta(chunk)
@@ -543,6 +580,17 @@ class CompanionPipeline:
                 turn.mode,
                 enabled=self.config.features.multi_bubble_pacing,
             )
+            if len(ctx.output_bubbles) == 1:
+                ctx.output_bubbles[0].display_content = ctx.display_assistant_text
+            else:
+                for b in ctx.output_bubbles:
+                    b.display_content = (
+                        self.character_engine.render_dual_view(
+                            turn.companion_id, b.content, mode=turn.mode
+                        ).display_content
+                        if turn.mode != InteractionMode.CHAT
+                        else b.content
+                    )
             self.character_engine.anti_repetition.record_turn(
                 turn.companion_id,
                 turn.session_id,
@@ -551,7 +599,13 @@ class CompanionPipeline:
                 turn.mode,
             )
         else:
-            ctx.output_bubbles = [OutputBubble(bubble_index=0, content=ctx.raw_assistant_text)]
+            ctx.output_bubbles = [
+                OutputBubble(
+                    bubble_index=0,
+                    content=ctx.raw_assistant_text,
+                    display_content=ctx.display_assistant_text,
+                )
+            ]
         await self._run_stage("on_output_pace", ctx)
 
         # Stage 8: after_turn_commit (strictly isolated by turn.scope; single state entry)
@@ -573,6 +627,15 @@ class CompanionPipeline:
         )
         ctx.commit_receipt = await self.memory.commit_turn(turn.companion_id, payload)
 
+        # Auto-extract structured MVU patches from RP/writing replies (strictly workspace-scoped)
+        auto_mvu_patches = (
+            extract_mvu_patches_from_reply(ctx.raw_assistant_text, turn.scope)
+            if turn.mode in (InteractionMode.RP, InteractionMode.WRITING)
+            and turn.scope.startswith("workspace:")
+            and not ctx.crisis_triggered
+            else []
+        )
+
         if (
             ctx.state_proposal is None
             and not ctx.crisis_triggered
@@ -589,9 +652,26 @@ class CompanionPipeline:
             )
 
         if ctx.state_proposal is not None and not ctx.crisis_triggered:
+            proposal_to_commit = ctx.state_proposal
+            if auto_mvu_patches:
+                proposal_to_commit = ctx.state_proposal.model_copy(
+                    update={"var_patches": [*ctx.state_proposal.var_patches, *auto_mvu_patches]}
+                )
             ctx.state_commit_result = await self.state_manager.propose_and_commit(
-                turn.companion_id, turn.turn_id, ctx.state_proposal
+                turn.companion_id, turn.turn_id, proposal_to_commit
             )
+        elif auto_mvu_patches and not ctx.crisis_triggered:
+            try:
+                ctx.state_commit_result = await self.state_manager.propose_and_commit(
+                    turn.companion_id,
+                    turn.turn_id,
+                    StateChangeProposal(
+                        reason="mvu_reply_update",
+                        var_patches=auto_mvu_patches,
+                    ),
+                )
+            except MVUValidationError as exc:
+                ctx.metadata["mvu_rejected"] = str(exc)
 
         # Silent Pre-Compaction Memory Flush when approaching token budget threshold
         if (

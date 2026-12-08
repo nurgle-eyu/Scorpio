@@ -8,10 +8,12 @@ import {
 import { ChatStage } from './components/ChatStage';
 import { ConnectModal } from './components/ConnectModal';
 import { CreateCompanionModal } from './components/CreateCompanionModal';
+import { LorebookManager } from './components/LorebookManager';
 import { PresetDrawer } from './components/PresetDrawer';
 import { RightDrawer } from './components/RightDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
+import { VarsPanel } from './components/VarsPanel';
 import { XRayModal } from './components/XRayModal';
 import type {
   AccentPalette,
@@ -24,6 +26,7 @@ import type {
   DrawerTab,
   InteractionMode,
   ModelSettings,
+  QuickActionItem,
   RecalledNote,
   SwipeSiblingSummary,
   ThemeMode,
@@ -65,6 +68,9 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('profile');
   const [presetDrawerOpen, setPresetDrawerOpen] = useState(false);
+  const [varsDrawerOpen, setVarsDrawerOpen] = useState(false);
+  const [lorebookDrawerOpen, setLorebookDrawerOpen] = useState(false);
+  const [varsRefreshKey, setVarsRefreshKey] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [isOnboarding, setIsOnboarding] = useState(false);
@@ -284,6 +290,8 @@ export function App() {
           const turnId = String(data.turn_id || '');
           const bubbleIdx = Number(data.bubble_index ?? 0);
           const content = String(data.content || '');
+          const displayContent =
+            typeof data.display_content === 'string' ? data.display_content : content;
           setMessagesByCompanion((prev) => {
             const list = [...(prev[cid] || [])];
             const existingIdx = list.findIndex(
@@ -291,18 +299,28 @@ export function App() {
             );
             if (existingIdx === -1) {
               const bubbles: string[] = [];
+              const displayBubbles: string[] = [];
               bubbles[bubbleIdx] = content;
+              displayBubbles[bubbleIdx] = displayContent;
               list.push({
                 id: `asst_${turnId}`,
                 role: 'assistant',
                 turnId,
                 bubbles: bubbles.map((b) => b || ''),
+                displayBubbles: displayBubbles.map((b) => b || ''),
                 timestamp: new Date().toISOString(),
                 streaming: true,
               });
             } else {
-              const target = { ...list[existingIdx], bubbles: [...list[existingIdx].bubbles] };
+              const target = {
+                ...list[existingIdx],
+                bubbles: [...list[existingIdx].bubbles],
+                displayBubbles: [
+                  ...(list[existingIdx].displayBubbles || list[existingIdx].bubbles),
+                ],
+              };
               target.bubbles[bubbleIdx] = content;
+              target.displayBubbles[bubbleIdx] = displayContent;
               list[existingIdx] = target;
             }
             return { ...prev, [cid]: list };
@@ -317,6 +335,12 @@ export function App() {
           const finalBubbles = Array.isArray(data.bubbles)
             ? data.bubbles.map((b) => String(b ?? '')).filter((b) => b.length > 0)
             : null;
+          const finalDisplayBubbles = Array.isArray(data.display_bubbles)
+            ? data.display_bubbles.map((b) => String(b ?? ''))
+            : null;
+          const quickActions = Array.isArray(data.quick_actions)
+            ? (data.quick_actions as QuickActionItem[])
+            : [];
           const userNodeId =
             typeof treeMeta.user_node_id === 'string' ? treeMeta.user_node_id : undefined;
           const asstNodeId =
@@ -332,6 +356,7 @@ export function App() {
 
           activeTurnsRef.current.delete(turnId);
           setIsGenerating(activeTurnsRef.current.size > 0);
+          setVarsRefreshKey((k) => k + 1);
           setMessagesByCompanion((prev) => {
             const current = [...(prev[cid] || [])];
             if (userNodeId) {
@@ -362,6 +387,8 @@ export function App() {
                     swipeIndex: asstSwipeIndex,
                     stateVersion: asstStateVer,
                     bubbles: finalBubbles,
+                    displayBubbles: finalDisplayBubbles || finalBubbles,
+                    quickActions,
                     timestamp: new Date().toISOString(),
                     streaming: false,
                     recalledNotes: recalled,
@@ -379,6 +406,11 @@ export function App() {
                     swipeIndex: asstSwipeIndex,
                     stateVersion: asstStateVer,
                     bubbles: finalBubbles && finalBubbles.length > 0 ? finalBubbles : m.bubbles,
+                    displayBubbles:
+                      finalDisplayBubbles && finalDisplayBubbles.length > 0
+                        ? finalDisplayBubbles
+                        : m.displayBubbles,
+                    quickActions,
                     streaming: false,
                     recalledNotes: recalled,
                     crisisTriggered: Boolean(summary.crisis_triggered),
@@ -484,6 +516,8 @@ export function App() {
         id: n.node_id,
         role: n.role,
         bubbles: [n.content],
+        displayBubbles: [n.display_content ?? n.content],
+        quickActions: n.quick_actions || [],
         turnId: n.turn_id || undefined,
         nodeId: n.node_id,
         swipeGroupId: n.swipe_group_id,
@@ -493,6 +527,7 @@ export function App() {
         timestamp: n.created_at,
         streaming: false,
       }));
+      setVarsRefreshKey((k) => k + 1);
       if (mapped.length > 0) {
         const root = tree.active_path[0];
         if (root && root.swipe_group_id === greetingPrefix) {
@@ -751,9 +786,14 @@ export function App() {
           setMode(next);
           if (next === 'chat') {
             setPresetDrawerOpen(false);
+            setVarsDrawerOpen(false);
+            setLorebookDrawerOpen(false);
             if (drawerTab === 'workspace') {
               setDrawerTab('profile');
             }
+          } else if (next === 'writing') {
+            setPresetDrawerOpen(false);
+            setVarsDrawerOpen(false);
           }
         }}
         messages={activeMessages}
@@ -768,6 +808,8 @@ export function App() {
         drawerOpen={drawerOpen}
         onToggleDrawer={(preferred) => {
           setPresetDrawerOpen(false);
+          setVarsDrawerOpen(false);
+          setLorebookDrawerOpen(false);
           if (drawerOpen && (!preferred || drawerTab === preferred)) {
             setDrawerOpen(false);
           } else {
@@ -778,7 +820,23 @@ export function App() {
         presetDrawerOpen={presetDrawerOpen}
         onTogglePresetDrawer={() => {
           setDrawerOpen(false);
+          setVarsDrawerOpen(false);
+          setLorebookDrawerOpen(false);
           setPresetDrawerOpen((v) => !v);
+        }}
+        varsDrawerOpen={varsDrawerOpen}
+        onToggleVarsDrawer={() => {
+          setDrawerOpen(false);
+          setPresetDrawerOpen(false);
+          setLorebookDrawerOpen(false);
+          setVarsDrawerOpen((v) => !v);
+        }}
+        lorebookDrawerOpen={lorebookDrawerOpen}
+        onToggleLorebookDrawer={() => {
+          setDrawerOpen(false);
+          setPresetDrawerOpen(false);
+          setVarsDrawerOpen(false);
+          setLorebookDrawerOpen((v) => !v);
         }}
         greetings={greetings}
         activeGreetingIndex={activeGreetingIndex}
@@ -823,6 +881,30 @@ export function App() {
           onClose={() => setPresetDrawerOpen(false)}
           companionId={activeCompanionId}
           mode={mode}
+          onNotify={showToast}
+        />
+      )}
+
+      {/* MVU Workspace Variables Drawer (RP mode) */}
+      {activeCompanionId && (
+        <VarsPanel
+          api={api}
+          open={varsDrawerOpen}
+          onClose={() => setVarsDrawerOpen(false)}
+          companionId={activeCompanionId}
+          workspaceId={activeWorkspaceId}
+          refreshKey={varsRefreshKey}
+          onNotify={showToast}
+        />
+      )}
+
+      {/* Advanced Lorebook Manager Drawer (RP / Writing mode) */}
+      {activeCompanionId && (
+        <LorebookManager
+          api={api}
+          open={lorebookDrawerOpen}
+          onClose={() => setLorebookDrawerOpen(false)}
+          companionId={activeCompanionId}
           onNotify={showToast}
         />
       )}

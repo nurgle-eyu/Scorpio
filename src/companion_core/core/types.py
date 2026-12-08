@@ -342,8 +342,18 @@ class ConflictItem(BaseModel):
     status: Literal["open", "cooling", "resolved"] = "open"
 
 
+class VarPatch(BaseModel):
+    """Single atomic MVU variable patch committed via StateManager.propose_and_commit()."""
+
+    scope: str
+    path: str
+    op: Literal["set", "inc", "dec", "append", "remove", "delete"] = "set"
+    value: Any = None
+    clamp_bounds: bool = False
+
+
 class CompanionState(BaseModel):
-    """Single source of truth for companion emotional & relationship state."""
+    """Single source of truth for companion emotional, relationship, and MVU workspace state."""
 
     version: int = 0
     mood: str = "calm"
@@ -353,6 +363,8 @@ class CompanionState(BaseModel):
     relationship_stage: str = "acquaintance"
     trust_level: float = Field(default=0.5, ge=0.0, le=1.0)
     open_conflicts: list[ConflictItem] = Field(default_factory=list)
+    workspace_vars: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    var_schemas: dict[str, dict[str, Any]] = Field(default_factory=dict)
     last_interaction_at: str | None = None
     updated_at: str | None = None
 
@@ -370,6 +382,8 @@ class StateChangeProposal(BaseModel):
     trust_delta: float = 0.0
     add_conflicts: list[ConflictItem] = Field(default_factory=list)
     resolve_conflict_ids: list[str] = Field(default_factory=list)
+    var_patches: list[VarPatch] = Field(default_factory=list)
+    var_schemas: dict[str, dict[str, Any]] | None = None
     last_interaction_at: str | None = None
 
 
@@ -385,7 +399,7 @@ class StateCommitResult(BaseModel):
 
 
 class LoreEntry(BaseModel):
-    """Lorebook entry supporting keyword, regex, constant, priority, and depth insertion."""
+    """Lorebook entry with keyword/regex, recursion, sticky/cooldown, AST condition & depth."""
 
     entry_id: str
     title: str = ""
@@ -401,6 +415,15 @@ class LoreEntry(BaseModel):
     insertion_order: int = 100
     depth: int = 0
     position: str = "before_char"
+    group: str = ""
+    sticky: int = Field(default=0, ge=0, le=50)
+    cooldown: int = Field(default=0, ge=0, le=50)
+    delay: int = Field(default=0, ge=0, le=200)
+    probability: float = Field(default=1.0, ge=0.0, le=1.0)
+    condition: str | None = None
+    prevent_recursion: bool = False
+    exclude_recursion: bool = False
+    role: Literal["system", "user", "assistant"] = "system"
 
 
 class PersonaBlocks(BaseModel):
@@ -411,10 +434,11 @@ class PersonaBlocks(BaseModel):
 
 
 class OutputBubble(BaseModel):
-    """Single chat bubble emitted by output pacing."""
+    """Single chat bubble emitted by output pacing (dual-view: raw content + display_content)."""
 
     bubble_index: int
     content: str
+    display_content: str | None = None
     delay_ms: int = 0
 
 
@@ -426,6 +450,8 @@ class CharacterImportResult(BaseModel):
     spec: str = "ccv3"
     lore_entries_count: int = 0
     greetings_count: int = 0
+    regex_scripts_count: int = 0
+    mvu_vars_count: int = 0
     has_avatar: bool = False
     skills_count: int = 1
     warnings: list[str] = Field(default_factory=list)
@@ -481,6 +507,8 @@ class TurnContext(BaseModel):
     triggered_lore: list[LoreEntry] = Field(default_factory=list)
     context_bundle: ContextBundle | None = None
     raw_assistant_text: str = ""
+    display_assistant_text: str = ""
+    quick_actions: list[dict[str, str]] = Field(default_factory=list)
     output_bubbles: list[OutputBubble] = Field(default_factory=list)
     tool_results: list[VerifiedToolResult] = Field(default_factory=list)
     candidate_memories: list[CandidateMemoryInput] = Field(default_factory=list)

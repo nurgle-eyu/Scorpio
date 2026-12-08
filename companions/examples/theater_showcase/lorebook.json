@@ -1,5 +1,5 @@
 {
-  "name": "雾港异闻录基础世界书",
+  "name": "雾港异闻录高阶世界书",
   "entries": [
     {
       "entry_id": "mist_harbor_rule",
@@ -11,7 +11,8 @@
       "priority": 100,
       "insertion_order": 10,
       "depth": 0,
-      "position": "before_char"
+      "position": "before_char",
+      "group": "world_rules"
     },
     {
       "entry_id": "tidal_bell_tower",
@@ -23,7 +24,44 @@
       "priority": 90,
       "insertion_order": 20,
       "depth": 1,
-      "position": "after_char"
+      "position": "at_depth",
+      "group": "mystery_chain",
+      "sticky": 1,
+      "cooldown": 0,
+      "delay": 0,
+      "probability": 1.0,
+      "prevent_recursion": false,
+      "exclude_recursion": false
+    },
+    {
+      "entry_id": "sunken_ship_ledger",
+      "title": "旧港失物台账（递归 1 跳）",
+      "content": "三年前沉没的「雾鸥号」留下一本铜扣台账，目录页夹着一枚刻有潮汐刻度的黄铜密钥。",
+      "constant": false,
+      "keys": ["旧港失物", "雾鸥号"],
+      "enabled": true,
+      "priority": 88,
+      "insertion_order": 25,
+      "depth": 1,
+      "position": "at_depth",
+      "group": "mystery_chain",
+      "prevent_recursion": false,
+      "exclude_recursion": false
+    },
+    {
+      "entry_id": "brass_key_cipher",
+      "title": "黄铜密钥暗锁（递归 2 跳）",
+      "content": "黄铜密钥能开启玻璃花房地下樟木柜的暗层，里面藏着当年被撕去的十三号航行页。",
+      "constant": false,
+      "keys": ["黄铜密钥"],
+      "enabled": true,
+      "priority": 86,
+      "insertion_order": 28,
+      "depth": 2,
+      "position": "at_depth",
+      "group": "mystery_chain",
+      "prevent_recursion": true,
+      "exclude_recursion": false
     },
     {
       "entry_id": "glasshouse_archive",
@@ -35,7 +73,39 @@
       "priority": 85,
       "insertion_order": 30,
       "depth": 1,
-      "position": "after_char"
+      "position": "at_depth",
+      "group": "locations"
+    },
+    {
+      "entry_id": "storm_surge_alert",
+      "title": "大雾涨潮预警（Sticky/Cooldown）",
+      "content": "码头石阶已被浓雾浸湿，涨潮期间外港渡轮全部停航，只能步行穿越钟楼长廊。",
+      "constant": false,
+      "keys": ["涨潮", "暴雨", "大雾"],
+      "enabled": true,
+      "priority": 80,
+      "insertion_order": 35,
+      "depth": 0,
+      "position": "after_char",
+      "group": "weather",
+      "sticky": 2,
+      "cooldown": 2,
+      "delay": 0,
+      "probability": 1.0
+    },
+    {
+      "entry_id": "secret_vault_reveal",
+      "title": "樟木暗层解锁（MVU 条件门控）",
+      "content": "既然你已经集齐至少两条关键线索且赢得沈清晏的信赖，他愿意带你打开樟木柜底层暗格，翻出三年前那份原始证词。",
+      "constant": false,
+      "keys": ["暗格", "樟木柜", "真相", "档案"],
+      "enabled": true,
+      "priority": 95,
+      "insertion_order": 40,
+      "depth": 1,
+      "position": "at_depth",
+      "group": "mvu_gated",
+      "condition": "clue_count >= 2 and trust_score >= 40"
     }
   ]
 }

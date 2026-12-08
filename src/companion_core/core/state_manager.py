@@ -8,6 +8,12 @@ from pathlib import Path
 
 from companion_core.config import AppConfig
 from companion_core.core.clock import VirtualClock
+from companion_core.core.mvu import (
+    apply_var_patches,
+    extract_initial_vars_from_schema,
+    normalize_var_schema,
+    validate_workspace_scope,
+)
 from companion_core.core.types import (
     CompanionState,
     StateChangeProposal,
@@ -191,6 +197,33 @@ class LocalStateManager:
                     notes.append("Stage advancement blocked while open conflicts exist.")
                 else:
                     updated.relationship_stage = proposal.relationship_stage
+
+            # Dual-track MVU workspace_vars & var_schemas (strictly workspace-isolated, atomic)
+            if proposal.var_schemas is not None:
+                for raw_scope, raw_schema in proposal.var_schemas.items():
+                    schema_key = (
+                        "default"
+                        if raw_scope == "default"
+                        else validate_workspace_scope(raw_scope)
+                    )
+                    norm_schema = normalize_var_schema(raw_schema)
+                    updated.var_schemas[schema_key] = norm_schema
+                    if schema_key != "default":
+                        ws_bucket = updated.workspace_vars.setdefault(schema_key, {})
+                        for var_name, default_val in extract_initial_vars_from_schema(
+                            norm_schema
+                        ).items():
+                            ws_bucket.setdefault(var_name, default_val)
+                notes.append("Updated MVU var_schemas.")
+
+            if proposal.var_patches:
+                next_ws_vars, patch_notes = apply_var_patches(
+                    updated.workspace_vars,
+                    updated.var_schemas,
+                    proposal.var_patches,
+                )
+                updated.workspace_vars = next_ws_vars
+                notes.extend(patch_notes)
 
             now_iso = self.clock.now_iso(companion_id)
             if proposal.last_interaction_at is not None:

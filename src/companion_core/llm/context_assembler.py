@@ -10,6 +10,7 @@ from typing import Literal
 from companion_core.character.persona_engine import DE_AI_SKILL_BLOCK
 from companion_core.config import AppConfig
 from companion_core.core.clock import VirtualClock
+from companion_core.core.mvu import resolve_effective_workspace_vars
 from companion_core.core.types import (
     ChatMessage,
     CoalescedTurn,
@@ -404,6 +405,20 @@ class ContextAssembler:
                     state_lines.append("- 未解决冲突: " + "; ".join(conflict_strs))
         dynamic_parts.append("\n".join(state_lines))
 
+        # MVU workspace variables strictly in Segment 3 (NEVER Segment 1 or Segment 2)
+        if turn.scope.startswith("workspace:") and turn.mode in (
+            InteractionMode.RP,
+            InteractionMode.WRITING,
+        ):
+            eff_vars, _ = resolve_effective_workspace_vars(
+                state.workspace_vars, state.var_schemas, turn.scope
+            )
+            if eff_vars:
+                var_lines = [f"[Workspace MVU Variables ({turn.scope})]"]
+                for k in sorted(eff_vars.keys()):
+                    var_lines.append(f"- {k}: {eff_vars[k]!r}")
+                dynamic_parts.append("\n".join(var_lines))
+
         # Apply token budget trimming to cold memories if needed
         max_budget = self.config.memory.max_context_tokens
         static_tokens = estimate_tokens(static_prefix)
@@ -428,14 +443,29 @@ class ContextAssembler:
         if mem_block:
             dynamic_parts.append(mem_block)
 
+        lore_depth_injections: list[DepthInjection] = []
         if self.config.features.character_lorebook and triggered_lore:
-            trig_text = "\n\n".join(
-                f"[Triggered Lore: {e.title or e.entry_id} (depth={e.depth})]\n{e.content.strip()}"
-                for e in triggered_lore
-                if e.content.strip()
-            )
-            if trig_text:
-                dynamic_parts.append(trig_text)
+            seg3_lore_blocks: list[str] = []
+            for e in triggered_lore:
+                body = e.content.strip()
+                if not body:
+                    continue
+                label = e.title or e.entry_id
+                if e.depth > 0 or e.position == "at_depth":
+                    lore_depth_injections.append(
+                        DepthInjection(
+                            entry_id=f"lore:{e.entry_id}",
+                            name=label,
+                            role=e.role,
+                            depth=e.depth,
+                            order=e.insertion_order,
+                            content=f"[Triggered Lore: {label}]\n{body}",
+                        )
+                    )
+                else:
+                    seg3_lore_blocks.append(f"[Triggered Lore: {label} (depth={e.depth})]\n{body}")
+            if seg3_lore_blocks:
+                dynamic_parts.append("\n\n".join(seg3_lore_blocks))
 
         if dynamic_hints.strip():
             dynamic_parts.append(dynamic_hints.strip())
@@ -462,9 +492,10 @@ class ContextAssembler:
             window.pop(0)
             trimmed_recent += 1
 
-        depth_injections: list[DepthInjection] = (
-            list(compiled_preset.depth_injections) if compiled_preset is not None else []
-        )
+        depth_injections: list[DepthInjection] = [
+            *(compiled_preset.depth_injections if compiled_preset is not None else []),
+            *lore_depth_injections,
+        ]
         depth_tokens = sum(estimate_tokens(d.content) for d in depth_injections)
         recent_tokens = sum(estimate_tokens(m.content) for m in window) + depth_tokens
         total_tokens = static_tokens + semi_tokens + dynamic_tokens + recent_tokens

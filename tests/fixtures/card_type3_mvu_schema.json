@@ -1,0 +1,94 @@
+{
+  "spec": "chara_card_v3",
+  "spec_version": "3.0",
+  "data": {
+    "name": "林策",
+    "description": "Type-3 样卡：MVU 结构化变量大卡 + JSON Schema 边界校验 + AST 条件门控世界书。",
+    "personality": "严谨的地下城战术向导。",
+    "scenario": "古代遗迹勘探营地",
+    "first_mes": "火把在石壁上投下长影，{{char}}摊开勘探图对{{user}}点头。",
+    "tags": ["fixture", "type3", "mvu", "schema"],
+    "character_book": {
+      "name": "遗迹条件世界书",
+      "entries": [
+        {
+          "entry_id": "mvu_gated_inner_sanctum",
+          "title": "内殿机关密道",
+          "content": "当体力高于 50 且已持有「青铜徽章」时，石门左侧浮现通往内殿的暗梯。",
+          "constant": false,
+          "keys": ["石门", "内殿"],
+          "enabled": true,
+          "priority": 150,
+          "insertion_order": 10,
+          "depth": 1,
+          "position": "at_depth",
+          "condition": "hp > 50 and '青铜徽章' in inventory",
+          "group": "ruins"
+        },
+        {
+          "entry_id": "mvu_gated_boss_phase",
+          "title": "高警戒状态提示",
+          "content": "遗迹警戒等级已达 3 级以上，巡逻石像开始激活。",
+          "constant": true,
+          "keys": [],
+          "enabled": true,
+          "priority": 140,
+          "insertion_order": 20,
+          "depth": 1,
+          "position": "at_depth",
+          "condition": "alert_level >= 3 and phase == 'exploration'",
+          "group": "ruins"
+        }
+      ]
+    },
+    "extensions": {
+      "mvu": {
+        "workspace_id": "ruins_arc",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hp": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100,
+              "default": 80,
+              "label": "生命值"
+            },
+            "alert_level": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5,
+              "default": 1,
+              "label": "警戒等级"
+            },
+            "phase": {
+              "type": "string",
+              "enum": ["camp", "exploration", "retreat"],
+              "default": "camp",
+              "label": "当前阶段"
+            },
+            "inventory": {
+              "type": "array",
+              "maxItems": 10,
+              "default": ["火把"],
+              "label": "随身物品"
+            },
+            "torch_active": {
+              "type": "boolean",
+              "default": true,
+              "label": "火把燃烧中"
+            }
+          }
+        },
+        "initial_vars": {
+          "hp": 80,
+          "alert_level": 1,
+          "phase": "camp",
+          "inventory": ["火把"],
+          "torch_active": true
+        }
+      }
+    }
+  }
+}

@@ -1,11 +1,13 @@
 import {
   ArrowUp,
+  BookMarked,
   BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Database,
   FileText,
   GitBranch,
   Pencil,
@@ -30,6 +32,7 @@ import type {
   ToolConfirmCard,
 } from '../types';
 import { AvatarImg } from './AvatarImg';
+import { RichMessageRenderer } from './RichMessageRenderer';
 
 interface ChatStageProps {
   api: CompanionApiClient;
@@ -50,6 +53,10 @@ interface ChatStageProps {
   onToggleDrawer: (preferredTab?: 'profile' | 'workspace') => void;
   presetDrawerOpen: boolean;
   onTogglePresetDrawer: () => void;
+  varsDrawerOpen: boolean;
+  onToggleVarsDrawer: () => void;
+  lorebookDrawerOpen: boolean;
+  onToggleLorebookDrawer: () => void;
   greetings: CompanionGreeting[];
   activeGreetingIndex: number;
   onSelectGreeting: (index: number) => Promise<void>;
@@ -184,6 +191,10 @@ export function ChatStage({
   onToggleDrawer,
   presetDrawerOpen,
   onTogglePresetDrawer,
+  varsDrawerOpen,
+  onToggleVarsDrawer,
+  lorebookDrawerOpen,
+  onToggleLorebookDrawer,
   greetings,
   activeGreetingIndex,
   onSelectGreeting,
@@ -314,28 +325,56 @@ export function ChatStage({
         {/* Right Drawer Entry Buttons */}
         <div className="flex shrink-0 items-center gap-2">
           {mode === 'rp' && (
-            <button
-              type="button"
-              onClick={onTogglePresetDrawer}
-              className={`h-8 px-3 rounded-full border text-[12.5px] font-medium whitespace-nowrap flex items-center gap-1.5 transition-colors cursor-pointer ${
-                presetDrawerOpen
-                  ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'border-[var(--border-warm)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-soft)] text-[var(--text-primary)]'
-              }`}
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent)]" />
-              <span>预设</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onTogglePresetDrawer}
+                className={`h-8 px-3 rounded-full border text-[12.5px] font-medium whitespace-nowrap flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  presetDrawerOpen
+                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-warm)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-soft)] text-[var(--text-primary)]'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>预设</span>
+              </button>
+              <button
+                type="button"
+                onClick={onToggleVarsDrawer}
+                className={`h-8 px-3 rounded-full border text-[12.5px] font-medium whitespace-nowrap flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  varsDrawerOpen
+                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-warm)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-soft)] text-[var(--text-primary)]'
+                }`}
+              >
+                <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>变量</span>
+              </button>
+            </>
           )}
           {(mode === 'rp' || mode === 'writing') && (
-            <button
-              type="button"
-              onClick={() => onToggleDrawer('workspace')}
-              className="h-8 px-3 rounded-full border border-[var(--border-warm)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-soft)] text-[12.5px] font-medium whitespace-nowrap text-[var(--text-primary)] flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
-              <span>故事稿纸</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onToggleLorebookDrawer}
+                className={`h-8 px-3 rounded-full border text-[12.5px] font-medium whitespace-nowrap flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  lorebookDrawerOpen
+                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-warm)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-soft)] text-[var(--text-primary)]'
+                }`}
+              >
+                <BookMarked className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>世界书</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleDrawer('workspace')}
+                className="h-8 px-3 rounded-full border border-[var(--border-warm)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-soft)] text-[12.5px] font-medium whitespace-nowrap text-[var(--text-primary)] flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>故事稿纸</span>
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -463,8 +502,16 @@ export function ChatStage({
                       </div>
                     )}
                   </div>
-                  <div className="text-[14.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap">
-                    {greetings[activeGreetingIndex]?.content}
+                  <div className="text-[14.5px] leading-relaxed text-[var(--text-primary)]">
+                    <RichMessageRenderer
+                      rawContent={greetings[activeGreetingIndex]?.content || ''}
+                      displayContent={greetings[activeGreetingIndex]?.display_content}
+                      mode={mode}
+                      disabled={isGenerating || !wsConnected}
+                      onQuickAction={(prompt) => {
+                        onSendMessage(prompt);
+                      }}
+                    />
                   </div>
                 </div>
               )}
@@ -638,12 +685,21 @@ export function ChatStage({
                       <div className="space-y-1.5">
                         {msg.bubbles.map((text, idx) => {
                           const isLastBubble = idx === msg.bubbles.length - 1;
+                          const displayText = msg.displayBubbles?.[idx];
                           return (
                             <div
                               key={`${msg.id}_b_${idx}`}
-                              className="inline-block max-w-[88%] rounded-2xl rounded-tl-sm border border-[var(--border-subtle)] bg-[var(--bg-bubble-assistant)] px-4 py-2.5 text-[14.5px] leading-relaxed text-[var(--text-primary)] shadow-[var(--shadow-card)] whitespace-pre-wrap"
+                              className="inline-block max-w-[88%] rounded-2xl rounded-tl-sm border border-[var(--border-subtle)] bg-[var(--bg-bubble-assistant)] px-4 py-2.5 text-[14.5px] leading-relaxed text-[var(--text-primary)] shadow-[var(--shadow-card)]"
                             >
-                              {text}
+                              <RichMessageRenderer
+                                rawContent={text}
+                                displayContent={displayText}
+                                mode={mode}
+                                disabled={isGenerating || !wsConnected}
+                                onQuickAction={(prompt) => {
+                                  onSendMessage(prompt);
+                                }}
+                              />
                               {msg.streaming && isLastBubble && (
                                 <span className="streaming-cursor" aria-hidden="true" />
                               )}

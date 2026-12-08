@@ -1,0 +1,36 @@
+{
+  "spec": "chara_card_v3",
+  "spec_version": "3.0",
+  "data": {
+    "name": "陆镜舟",
+    "description": "Type-2 样卡：双视图正则 + 纯 HTML/CSS 状态栏 + 声明式快捷选项。",
+    "personality": "干练冷静的列车长。",
+    "scenario": "跨海夜行列车",
+    "first_mes": "车厢灯盏轻晃，{{char}}收起怀表看向{{user}}。\n\n[HUD|车厢=3号卧铺|时速=90km/h|车票=有效]\n[CHOICE|检查餐车|我起身前往前方的餐车查看动静。]\n[CHOICE|询问列车长|我向列车长打听下一站停靠时间。]",
+    "tags": ["fixture", "type2", "regex", "html-statusbar"],
+    "extensions": {
+      "regex_scripts": [
+        {
+          "id": "hud_card_render",
+          "scriptName": "列车状态栏渲染",
+          "findRegex": "/\\[HUD\\|车厢=([^|\\]]+)\\|时速=([^|\\]]+)\\|车票=([^|\\]]+)\\]/g",
+          "replaceString": "<div class=\"cc-status-card\" data-status=\"train-hud\" style=\"border-radius: 10px; padding: 8px 12px; border: 1px solid #8884;\"><strong>🚆 列车仪表盘</strong> · <span>车厢: $1</span> · <span>时速: $2</span> · <span>车票: $3</span></div>",
+          "placement": [2],
+          "disabled": false,
+          "markdownOnly": true,
+          "promptOnly": false
+        },
+        {
+          "id": "choice_btn_render",
+          "scriptName": "快捷选项按钮",
+          "findRegex": "/\\[CHOICE\\|([^|\\]]+)\\|([^\\]]+)\\]/g",
+          "replaceString": "<button type=\"button\" class=\"cc-quick-btn\" data-quick-action=\"$2\" data-label=\"$1\">$1</button>",
+          "placement": [2],
+          "disabled": false,
+          "markdownOnly": true,
+          "promptOnly": false
+        }
+      ]
+    }
+  }
+}

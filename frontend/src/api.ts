@@ -10,6 +10,8 @@ import type {
   FeaturesConfig,
   GreetingsPayload,
   InteractionMode,
+  LorebookEntryItem,
+  LorebookPayload,
   MemoryItem,
   ModelSettings,
   ModelTestResult,
@@ -18,7 +20,9 @@ import type {
   TemplateSummary,
   TraceDetail,
   TraceSummary,
+  VarPatchInput,
   WorkspaceSummary,
+  WorkspaceVarsPayload,
 } from './types';
 
 const TOKEN_STORAGE_KEY = 'companion_core_bearer_token';
@@ -666,6 +670,71 @@ export class CompanionApiClient {
       {
         method: 'POST',
         body: JSON.stringify(makeLeaf === undefined ? {} : { make_leaf: makeLeaf }),
+      }
+    );
+  }
+
+  // v0.3 S2: MVU Workspace Vars & Advanced Lorebook APIs
+
+  async getWorkspaceVars(companionId: string, workspaceId: string): Promise<WorkspaceVarsPayload> {
+    return this.request<WorkspaceVarsPayload>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/workspaces/${encodeURIComponent(workspaceId)}/vars`
+    );
+  }
+
+  async patchWorkspaceVars(
+    companionId: string,
+    workspaceId: string,
+    patches: VarPatchInput[],
+    reason = 'user_manual_var_edit'
+  ): Promise<WorkspaceVarsPayload> {
+    return this.request<WorkspaceVarsPayload>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/workspaces/${encodeURIComponent(workspaceId)}/vars`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ patches, reason }),
+      }
+    );
+  }
+
+  async getLorebook(companionId: string): Promise<LorebookPayload> {
+    return this.request<LorebookPayload>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/lorebook`
+    );
+  }
+
+  async upsertLorebookEntry(
+    companionId: string,
+    entry: Omit<LorebookEntryItem, 'cache_hint'>
+  ): Promise<LorebookPayload> {
+    return this.request<LorebookPayload>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/lorebook/entries`,
+      {
+        method: 'POST',
+        body: JSON.stringify(entry),
+      }
+    );
+  }
+
+  async updateLorebookEntry(
+    companionId: string,
+    entryId: string,
+    patch: Partial<Omit<LorebookEntryItem, 'entry_id' | 'cache_hint'>>
+  ): Promise<LorebookPayload> {
+    return this.request<LorebookPayload>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/lorebook/entries/${encodeURIComponent(entryId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      }
+    );
+  }
+
+  async deleteLorebookEntry(companionId: string, entryId: string): Promise<LorebookPayload> {
+    return this.request<LorebookPayload>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/lorebook/entries/${encodeURIComponent(entryId)}`,
+      {
+        method: 'DELETE',
       }
     );
   }

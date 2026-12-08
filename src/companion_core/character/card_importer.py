@@ -29,7 +29,18 @@ from companion_core.character.lorebook import (
     parse_lorebook_entries,
     serialize_lorebook,
 )
+from companion_core.character.regex_pipeline import (
+    RegexScript,
+    parse_regex_scripts,
+)
 from companion_core.config import ImportLimitsConfig
+from companion_core.core.mvu import (
+    MVUValidationError,
+    extract_initial_vars_from_schema,
+    normalize_var_schema,
+    validate_var_value,
+    validate_workspace_scope,
+)
 from companion_core.core.types import CharacterImportResult, CompanionState, LoreEntry
 from companion_core.memory.bundle import SoulBundleManager
 from companion_core.safety.sandbox import SandboxViolationError, validate_identifier
@@ -60,6 +71,9 @@ class NormalizedCard:
     creator_notes: str = ""
     tags: list[str] = field(default_factory=list)
     lore_entries: list[LoreEntry] = field(default_factory=list)
+    regex_scripts: list[RegexScript] = field(default_factory=list)
+    var_schemas: dict[str, dict[str, Any]] = field(default_factory=dict)
+    initial_workspace_vars: dict[str, dict[str, Any]] = field(default_factory=dict)
     raw_ccv3: dict[str, Any] = field(default_factory=dict)
     avatar_bytes: bytes | None = None
     warnings: list[str] = field(default_factory=list)
@@ -519,6 +533,50 @@ def normalize_card_payload(
         "data": canonical_data,
     }
 
+    # Extract CCv2/CCv3 `extensions.regex_scripts` (ReDoS validated)
+    warnings: list[str] = []
+    extensions_obj = data.get("extensions") if isinstance(data.get("extensions"), dict) else {}
+    regex_scripts: list[RegexScript] = []
+    if extensions_obj.get("regex_scripts"):
+        regex_scripts, regex_warnings = parse_regex_scripts(
+            extensions_obj["regex_scripts"], strict=False
+        )
+        warnings.extend(regex_warnings)
+
+    # Extract optional MVU schema & initial workspace variables from `extensions.mvu`
+    var_schemas: dict[str, dict[str, Any]] = {}
+    initial_workspace_vars: dict[str, dict[str, Any]] = {}
+    mvu_ext = extensions_obj.get("mvu") if isinstance(extensions_obj.get("mvu"), dict) else None
+    cc_ext = (
+        extensions_obj.get("companion_core")
+        if isinstance(extensions_obj.get("companion_core"), dict)
+        else {}
+    )
+    default_ws_id = str(
+        (mvu_ext or {}).get("workspace_id")
+        or cc_ext.get("default_workspace_id")
+        or "default_rp"
+    ).strip()
+
+    if mvu_ext is not None:
+        raw_schema = mvu_ext.get("schema") or mvu_ext.get("var_schema") or mvu_ext.get("variables")
+        if isinstance(raw_schema, dict) and raw_schema:
+            try:
+                norm_schema = normalize_var_schema(raw_schema)
+                ws_scope = validate_workspace_scope(f"workspace:{default_ws_id}")
+                var_schemas["default"] = norm_schema
+                var_schemas[ws_scope] = norm_schema
+                init_vals = extract_initial_vars_from_schema(norm_schema)
+                raw_init = mvu_ext.get("initial_vars")
+                if isinstance(raw_init, dict):
+                    props = norm_schema.get("properties", {})
+                    for k, v in raw_init.items():
+                        init_vals[str(k)] = validate_var_value(str(k), v, props.get(str(k)))
+                if init_vals:
+                    initial_workspace_vars[ws_scope] = init_vals
+            except MVUValidationError as exc:
+                warnings.append(f"MVU schema ignored: {exc}")
+
     return NormalizedCard(
         name=name,
         spec=spec,
@@ -532,8 +590,12 @@ def normalize_card_payload(
         creator_notes=str(data.get("creator_notes") or "").strip(),
         tags=tags,
         lore_entries=lore_entries,
+        regex_scripts=regex_scripts,
+        var_schemas=var_schemas,
+        initial_workspace_vars=initial_workspace_vars,
         raw_ccv3=canonical_ccv3,
         avatar_bytes=avatar_bytes,
+        warnings=warnings,
     )
 
 
@@ -641,10 +703,27 @@ def import_character_card(
             json.dumps(normalized.raw_ccv3, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+        initial_state = CompanionState(
+            var_schemas=dict(normalized.var_schemas),
+            workspace_vars={
+                scope: dict(vals) for scope, vals in normalized.initial_workspace_vars.items()
+            },
+        )
         (stage_root / "state.json").write_text(
-            CompanionState().model_dump_json(indent=2),
+            initial_state.model_dump_json(indent=2),
             encoding="utf-8",
         )
+
+        if normalized.regex_scripts:
+            (stage_root / "regex_scripts.json").write_text(
+                json.dumps(
+                    {"scripts": [s.model_dump() for s in normalized.regex_scripts]},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
 
         if normalized.lore_entries:
             lore_payload = serialize_lorebook(
@@ -695,12 +774,15 @@ def import_character_card(
         shutil.rmtree(stage_parent, ignore_errors=True)
 
     greetings_total = (1 if normalized.first_mes else 0) + len(normalized.alternate_greetings)
+    mvu_vars_count = sum(len(v) for v in normalized.initial_workspace_vars.values())
     return CharacterImportResult(
         companion_id=valid_id,
         name=normalized.name,
         spec=normalized.spec,
         lore_entries_count=len(normalized.lore_entries),
         greetings_count=greetings_total,
+        regex_scripts_count=len(normalized.regex_scripts),
+        mvu_vars_count=mvu_vars_count,
         has_avatar=normalized.avatar_bytes is not None,
         skills_count=1,
         warnings=normalized.warnings,

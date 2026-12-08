@@ -20,6 +20,10 @@ from companion_core.character.engine import Phase2CharacterEngine
 from companion_core.config import AppConfig, ModelsConfig
 from companion_core.core.clock import VirtualClock
 from companion_core.core.coalescer import TurnCoalescer
+from companion_core.core.mvu import (
+    resolve_effective_workspace_vars,
+    validate_workspace_scope,
+)
 from companion_core.core.pipeline import (
     CompanionPipeline,
     TextDeltaCallback,
@@ -32,10 +36,12 @@ from companion_core.core.types import (
     CoalescedTurn,
     ConversationNode,
     InteractionMode,
+    LoreEntry,
     StateChangeProposal,
     ToolCallRequest,
     TurnContext,
     UserActionEvent,
+    VarPatch,
 )
 from companion_core.llm.router import HeterogeneousModelRouter
 from companion_core.mcp.bridge import StandardMCPBridge
@@ -275,6 +281,27 @@ class CompanionServerRuntime:
     def _scope_for_workspace(workspace_id: str | None) -> str:
         return f"workspace:{workspace_id}" if workspace_id else "character"
 
+    def _serialize_tree_node(
+        self,
+        companion_id: str,
+        node: ConversationNode,
+    ) -> dict[str, Any]:
+        payload = node.model_dump()
+        if node.role == "assistant" and node.scope.startswith("workspace:"):
+            dual = self.character.render_dual_view(
+                companion_id,
+                node.content,
+                mode=InteractionMode.RP,
+            )
+            payload["display_content"] = dual.display_content
+            payload["quick_actions"] = dual.quick_actions
+            payload["has_rich_html"] = dual.has_rich_html
+        else:
+            payload["display_content"] = node.content
+            payload["quick_actions"] = []
+            payload["has_rich_html"] = False
+        return payload
+
     async def _build_tree_payload(
         self,
         companion_id: str,
@@ -301,11 +328,115 @@ class CompanionServerRuntime:
             "session_id": session_id,
             "scope": scope,
             "active_leaf_id": active_path[-1].node_id if active_path else None,
-            "active_path": [n.model_dump() for n in active_path],
-            "nodes": [n.model_dump() for n in nodes],
+            "active_path": [self._serialize_tree_node(companion_id, n) for n in active_path],
+            "nodes": [self._serialize_tree_node(companion_id, n) for n in nodes],
             "siblings_by_group": siblings_by_group,
             "current_state_version": state.version,
         }
+
+    async def get_workspace_vars(
+        self, companion_id: str, workspace_id: str
+    ) -> dict[str, Any]:
+        scope = validate_workspace_scope(f"workspace:{workspace_id}")
+        state = await self.state_manager.get_current(companion_id)
+        eff_vars, eff_schema = resolve_effective_workspace_vars(
+            state.workspace_vars, state.var_schemas, scope
+        )
+        return {
+            "companion_id": companion_id,
+            "workspace_id": workspace_id,
+            "scope": scope,
+            "state_version": state.version,
+            "vars": eff_vars,
+            "schema": eff_schema,
+            "workspace_scopes": sorted(state.workspace_vars.keys()),
+        }
+
+    async def patch_workspace_vars(
+        self,
+        companion_id: str,
+        workspace_id: str,
+        patches: list[VarPatch],
+        *,
+        reason: str = "user_manual_var_edit",
+        schema: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        scope = validate_workspace_scope(f"workspace:{workspace_id}")
+        normalized_patches = [
+            p.model_copy(update={"scope": scope}) for p in patches
+        ]
+        proposal = StateChangeProposal(
+            reason=reason,
+            var_patches=normalized_patches,
+            var_schemas={scope: schema} if schema is not None else None,
+        )
+        turn_id = f"var_edit_{uuid.uuid4().hex[:10]}"
+        result = await self.state_manager.propose_and_commit(companion_id, turn_id, proposal)
+        eff_vars, eff_schema = resolve_effective_workspace_vars(
+            result.state.workspace_vars, result.state.var_schemas, scope
+        )
+        return {
+            "companion_id": companion_id,
+            "workspace_id": workspace_id,
+            "scope": scope,
+            "state_version": result.new_version,
+            "vars": eff_vars,
+            "schema": eff_schema,
+            "notes": result.notes,
+        }
+
+    def list_lorebook_entries(self, companion_id: str) -> dict[str, Any]:
+        entries = self.character.lorebook.load_entries(companion_id)
+        groups = sorted({e.group for e in entries if e.group})
+        serialized: list[dict[str, Any]] = []
+        for e in entries:
+            if e.constant and not e.condition:
+                cache_hint = "static_prefix"
+            elif e.depth > 0 or e.position == "at_depth":
+                cache_hint = f"depth_{e.depth}"
+            else:
+                cache_hint = "dynamic_inject"
+            serialized.append({**e.model_dump(), "cache_hint": cache_hint})
+        return {
+            "companion_id": companion_id,
+            "entries": serialized,
+            "groups": groups,
+            "total": len(serialized),
+            "enabled_count": sum(1 for e in entries if e.enabled),
+        }
+
+    def upsert_lorebook_entry(self, companion_id: str, entry: LoreEntry) -> dict[str, Any]:
+        entries = self.character.lorebook.load_entries(companion_id)
+        replaced = False
+        for idx, existing in enumerate(entries):
+            if existing.entry_id == entry.entry_id:
+                entries[idx] = entry
+                replaced = True
+                break
+        if not replaced:
+            entries.append(entry)
+        self.character.lorebook.save_entries(companion_id, entries)
+        return self.list_lorebook_entries(companion_id)
+
+    def update_lorebook_entry(
+        self, companion_id: str, entry_id: str, updates: dict[str, Any]
+    ) -> dict[str, Any]:
+        entries = self.character.lorebook.load_entries(companion_id)
+        target_idx = next((i for i, e in enumerate(entries) if e.entry_id == entry_id), None)
+        if target_idx is None:
+            raise KeyError(f"Lorebook entry '{entry_id}' not found.")
+        merged = entries[target_idx].model_copy(update=updates)
+        entries[target_idx] = LoreEntry.model_validate(merged.model_dump())
+        self.character.lorebook.save_entries(companion_id, entries)
+        return self.list_lorebook_entries(companion_id)
+
+    def delete_lorebook_entry(self, companion_id: str, entry_id: str) -> dict[str, Any]:
+        entries = self.character.lorebook.load_entries(companion_id)
+        kept = [e for e in entries if e.entry_id != entry_id]
+        if len(kept) == len(entries):
+            raise KeyError(f"Lorebook entry '{entry_id}' not found.")
+        self.character.lorebook.save_entries(companion_id, kept)
+        return self.list_lorebook_entries(companion_id)
 
     async def get_greetings(
         self,
@@ -316,6 +447,19 @@ class CompanionServerRuntime:
     ) -> dict[str, Any]:
         scope = self._scope_for_workspace(workspace_id)
         greetings = await asyncio.to_thread(read_companion_greetings, self.bundle, companion_id)
+        if scope.startswith("workspace:"):
+            for g in greetings:
+                dual = self.character.render_dual_view(
+                    companion_id, str(g["content"]), mode=InteractionMode.RP
+                )
+                g["display_content"] = dual.display_content
+                g["quick_actions"] = dual.quick_actions
+                g["has_rich_html"] = dual.has_rich_html
+        else:
+            for g in greetings:
+                g["display_content"] = g["content"]
+                g["quick_actions"] = []
+                g["has_rich_html"] = False
         store = self.memory.get_store(companion_id)
         active_path = await asyncio.to_thread(store.get_active_path, session_id, scope)
         greeting_group = f"greeting:{session_id}:{scope}"
@@ -347,6 +491,19 @@ class CompanionServerRuntime:
     ) -> dict[str, Any]:
         scope = self._scope_for_workspace(workspace_id)
         greetings = await asyncio.to_thread(read_companion_greetings, self.bundle, companion_id)
+        if scope.startswith("workspace:"):
+            for g in greetings:
+                dual = self.character.render_dual_view(
+                    companion_id, str(g["content"]), mode=InteractionMode.RP
+                )
+                g["display_content"] = dual.display_content
+                g["quick_actions"] = dual.quick_actions
+                g["has_rich_html"] = dual.has_rich_html
+        else:
+            for g in greetings:
+                g["display_content"] = g["content"]
+                g["quick_actions"] = []
+                g["has_rich_html"] = False
         if not greetings:
             raise KeyError(f"Companion '{companion_id}' defines no opening greetings.")
         if greeting_index < 0 or greeting_index >= len(greetings):
@@ -664,8 +821,10 @@ class CompanionServerRuntime:
             tree = await self._build_tree_payload(companion_id, target.session_id, target.scope)
             return {
                 "action": "regenerate",
-                "node": new_node.model_dump(),
+                "node": self._serialize_tree_node(companion_id, new_node),
                 "reply": ctx.raw_assistant_text,
+                "display_reply": ctx.display_assistant_text or ctx.raw_assistant_text,
+                "quick_actions": ctx.quick_actions,
                 "bubbles": [b.model_dump() for b in ctx.output_bubbles],
                 "state": cur_state.model_dump(),
                 "tree": tree,
@@ -977,6 +1136,11 @@ class CompanionServerRuntime:
             "crisis_triggered": ctx.crisis_triggered,
             "active_preset_id": bundle.active_preset_id if bundle else None,
             "depth_injections_count": len(bundle.depth_injections) if bundle else 0,
+            "depth_injections": (
+                [d.model_dump() for d in bundle.depth_injections] if bundle else []
+            ),
+            "display_assistant_text": ctx.display_assistant_text,
+            "quick_actions": list(ctx.quick_actions),
             "llm_usage": ctx.llm_usage,
             "token_report": bundle.token_report.model_dump() if bundle else None,
             "segments": (

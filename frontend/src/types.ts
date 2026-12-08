@@ -211,12 +211,20 @@ export interface PresetSummary {
   entries: PresetEntry[];
 }
 
+export interface QuickActionItem {
+  label: string;
+  prompt: string;
+}
+
 export interface CompanionGreeting {
   index: number;
   label: string;
   is_primary: boolean;
   content: string;
   raw_content: string;
+  display_content?: string;
+  quick_actions?: QuickActionItem[];
+  has_rich_html?: boolean;
 }
 
 export interface GreetingsPayload {
@@ -235,12 +243,84 @@ export interface ConversationTreeNode {
   scope: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  display_content?: string;
+  quick_actions?: QuickActionItem[];
+  has_rich_html?: boolean;
   swipe_group_id: string;
   swipe_index: number;
   is_active: boolean;
   state_version?: number | null;
   turn_id?: string | null;
   created_at: string;
+}
+
+export interface WorkspaceVarSchemaField {
+  type: 'integer' | 'number' | 'string' | 'boolean' | 'array' | 'object';
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  enum?: unknown[];
+  maxItems?: number;
+  default?: unknown;
+  label?: string;
+  description?: string;
+}
+
+export interface WorkspaceVarsPayload {
+  companion_id: string;
+  workspace_id: string;
+  scope: string;
+  state_version: number;
+  vars: Record<string, unknown>;
+  schema: {
+    type?: string;
+    additionalProperties?: boolean;
+    properties?: Record<string, WorkspaceVarSchemaField>;
+  };
+  workspace_scopes?: string[];
+}
+
+export interface VarPatchInput {
+  path: string;
+  op: 'set' | 'inc' | 'dec' | 'append' | 'remove' | 'delete';
+  value?: unknown;
+  clamp_bounds?: boolean;
+}
+
+export interface LorebookEntryItem {
+  entry_id: string;
+  title: string;
+  content: string;
+  constant: boolean;
+  keys: string[];
+  secondary_keys: string[];
+  selective: boolean;
+  use_regex: boolean;
+  case_sensitive: boolean;
+  enabled: boolean;
+  priority: number;
+  insertion_order: number;
+  depth: number;
+  position: string;
+  group: string;
+  sticky: number;
+  cooldown: number;
+  delay: number;
+  probability: number;
+  condition?: string | null;
+  prevent_recursion: boolean;
+  exclude_recursion: boolean;
+  role: 'system' | 'user' | 'assistant';
+  cache_hint?: string;
+}
+
+export interface LorebookPayload {
+  companion_id: string;
+  entries: LorebookEntryItem[];
+  groups: string[];
+  total: number;
+  enabled_count: number;
 }
 
 export interface SwipeSiblingSummary {
@@ -313,6 +393,8 @@ export interface ChatMessageItem {
   id: string;
   role: 'user' | 'assistant' | 'system';
   bubbles: string[];
+  displayBubbles?: string[];
+  quickActions?: QuickActionItem[];
   turnId?: string;
   nodeId?: string;
   swipeGroupId?: string;

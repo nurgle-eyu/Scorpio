@@ -28,7 +28,8 @@ from companion_core.character.profile_codec import (
     read_companion_profile,
     write_companion_profile,
 )
-from companion_core.core.types import InteractionMode
+from companion_core.core.mvu import MVUValidationError
+from companion_core.core.types import InteractionMode, LoreEntry, VarPatch
 from companion_core.presets.st_importer import MAX_PRESET_BYTES, PresetImportError
 from companion_core.safety.sandbox import SandboxViolationError, validate_identifier
 from companion_core.server.auth import AuthRegistry, authenticate_http_request
@@ -132,6 +133,44 @@ class EditNodeRequest(BaseModel):
 
 class ActivateBranchRequest(BaseModel):
     make_leaf: bool | None = None
+
+
+class VarPatchItemRequest(BaseModel):
+    path: str
+    op: Literal["set", "inc", "dec", "append", "remove", "delete"] = "set"
+    value: Any = None
+    clamp_bounds: bool = False
+
+
+class PatchWorkspaceVarsRequest(BaseModel):
+    patches: list[VarPatchItemRequest] = Field(default_factory=list)
+    reason: str = "user_manual_var_edit"
+    var_schema: dict[str, Any] | None = Field(default=None, alias="schema")
+
+
+class LoreEntryUpdateRequest(BaseModel):
+    title: str | None = None
+    content: str | None = None
+    constant: bool | None = None
+    keys: list[str] | None = None
+    secondary_keys: list[str] | None = None
+    selective: bool | None = None
+    use_regex: bool | None = None
+    case_sensitive: bool | None = None
+    enabled: bool | None = None
+    priority: int | None = None
+    insertion_order: int | None = None
+    depth: int | None = Field(default=None, ge=0, le=50)
+    position: str | None = None
+    group: str | None = None
+    sticky: int | None = Field(default=None, ge=0, le=50)
+    cooldown: int | None = Field(default=None, ge=0, le=50)
+    delay: int | None = Field(default=None, ge=0, le=200)
+    probability: float | None = Field(default=None, ge=0.0, le=1.0)
+    condition: str | None = None
+    prevent_recursion: bool | None = None
+    exclude_recursion: bool | None = None
+    role: Literal["system", "user", "assistant"] | None = None
 
 
 def _validate_id_or_400(raw: str, label: str) -> str:
@@ -498,6 +537,8 @@ async def http_chat(companion_id: str, body: ChatRequest, request: Request) -> d
     return {
         "turn_id": ctx.turn.turn_id,
         "reply": ctx.raw_assistant_text,
+        "display_reply": ctx.display_assistant_text or ctx.raw_assistant_text,
+        "quick_actions": ctx.quick_actions,
         "bubbles": [b.model_dump() for b in ctx.output_bubbles],
         "crisis_triggered": ctx.crisis_triggered,
         "tool_results": [r.model_dump() for r in ctx.tool_results],
@@ -1338,3 +1379,157 @@ async def activate_conversation_branch(
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ------------------------------------------------------------------
+# v0.3 S2: MVU Workspace Vars, Advanced Lorebook & Regex Scripts APIs
+# ------------------------------------------------------------------
+
+
+@router.get("/companions/{companion_id}/workspaces/{ws_id}/vars")
+async def get_workspace_vars(
+    companion_id: str, ws_id: str, request: Request
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_ws = _validate_id_or_400(ws_id, "workspace_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin", "debug"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        return await runtime.get_workspace_vars(valid_id, valid_ws)
+    except MVUValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.patch("/companions/{companion_id}/workspaces/{ws_id}/vars")
+async def patch_workspace_vars(
+    companion_id: str,
+    ws_id: str,
+    body: PatchWorkspaceVarsRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Commit MVU workspace variable updates strictly via StateManager.propose_and_commit()."""
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_ws = _validate_id_or_400(ws_id, "workspace_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin", "chat"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    scope = f"workspace:{valid_ws}"
+    patches = [
+        VarPatch(
+            scope=scope,
+            path=item.path,
+            op=item.op,
+            value=item.value,
+            clamp_bounds=item.clamp_bounds,
+        )
+        for item in body.patches
+    ]
+    try:
+        return await runtime.patch_workspace_vars(
+            valid_id,
+            valid_ws,
+            patches,
+            reason=body.reason,
+            schema=body.var_schema,
+        )
+    except MVUValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/companions/{companion_id}/lorebook")
+async def get_companion_lorebook(companion_id: str, request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin", "debug"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    return runtime.list_lorebook_entries(valid_id)
+
+
+@router.post(
+    "/companions/{companion_id}/lorebook/entries",
+    status_code=status.HTTP_201_CREATED,
+)
+async def upsert_lorebook_entry(
+    companion_id: str,
+    body: LoreEntry,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin",), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        return runtime.upsert_lorebook_entry(valid_id, body)
+    except LorebookValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/companions/{companion_id}/lorebook/entries/{entry_id}")
+async def update_lorebook_entry(
+    companion_id: str,
+    entry_id: str,
+    body: LoreEntryUpdateRequest,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin",), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    updates = body.model_dump(exclude_unset=True)
+    try:
+        return runtime.update_lorebook_entry(valid_id, entry_id, updates)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except LorebookValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/companions/{companion_id}/lorebook/entries/{entry_id}")
+async def delete_lorebook_entry(
+    companion_id: str,
+    entry_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin",), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        return runtime.delete_lorebook_entry(valid_id, entry_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/companions/{companion_id}/regex-scripts")
+async def get_companion_regex_scripts(companion_id: str, request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin", "debug"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    scripts = runtime.character.regex.load_scripts(valid_id)
+    return {
+        "companion_id": valid_id,
+        "scripts": [s.model_dump() for s in scripts],
+    }
