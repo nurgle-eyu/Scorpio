@@ -4,8 +4,8 @@
   "auto_handoff_enabled": true,
   "requested_execution_policy": "turbo",
   "stop_after_phase": "v03_s3",
-  "current_phase": "v03_s1",
-  "overall_status": "handoff_pending",
+  "current_phase": "v03_s2",
+  "overall_status": "running",
   "phases": {
     "phase_0": {
       "title": "内核骨架、本地底座与 Mock 全链路闭环",
@@ -67,11 +67,12 @@
       "commit_sha": "bcf27ea",
       "handoff_conversation_id": "1d5e61e1-050b-4af9-b135-1e73de375f88",
       "handoff_token": "31647a9bf47a44f1a2fa5c2e9958cab4",
-      "handoff_send_started_at": "2026-12-08T11:24:18.719304+00:00"
+      "handoff_send_started_at": "2026-12-08T11:24:18.719304+00:00",
+      "confirmed_next_policy": "turbo"
     },
     "v03_s2": {
       "title": "v0.3 S2: 双视图正则、DOMPurify 纯 HTML 状态栏、MVU 双轨状态机与高阶世界书",
-      "status": "pending",
+      "status": "in_progress",
       "next_phase": "v03_s3",
       "requires_real_api_keys": false,
       "exit_gate_passed": false,
@@ -88,5 +89,5 @@
       "handoff_conversation_id": null
     }
   },
-  "last_updated": "2026-12-08T11:24:37.530801+00:00"
+  "last_updated": "2026-12-08T12:01:17.288286+00:00"
 }
