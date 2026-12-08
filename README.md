@@ -73,8 +73,8 @@
 #### 1. 下载代码并安装依赖（含桌面窗口组件）
 
 ```bash
-git clone https://github.com/ash/companion-core.git
-cd companion-core
+git clone https://github.com/nurgle-eyu/Scorpio.git
+cd Scorpio
 uv sync --locked --no-dev --extra desktop
 ```
 
@@ -110,8 +110,8 @@ powershell -ExecutionPolicy Bypass -File packaging/pyinstaller/build_windows.ps1
 #### 1. 下载代码并安装基础依赖
 
 ```bash
-git clone https://github.com/ash/companion-core.git
-cd companion-core
+git clone https://github.com/nurgle-eyu/Scorpio.git
+cd Scorpio
 uv sync --locked --no-dev
 ```
 
