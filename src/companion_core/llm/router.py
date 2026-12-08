@@ -277,6 +277,8 @@ class HeterogeneousModelRouter:
         """Reserve worst-case call cost in RealEvalBudget prior to network dispatch."""
         if self.real_budget is None or slot_cfg.provider in ("mock", "ollama"):
             return
+        if slot_cfg.max_tokens is None:
+            raise ValueError("Real evaluation requires an explicit max_tokens for paid models.")
         upper = estimate_cost_usd(
             slot_cfg,
             prompt_tokens=max(prompt_tokens, 256),
@@ -376,10 +378,14 @@ class HeterogeneousModelRouter:
             "model": slot_cfg.model,
             "messages": bundle_to_chat_messages(bundle),
             "temperature": slot_cfg.temperature,
-            "max_tokens": slot_cfg.max_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if slot_cfg.max_tokens is not None:
+            payload["max_tokens"] = slot_cfg.max_tokens
+        if slot_cfg.disable_thinking:
+            payload["enable_thinking"] = False
+            payload["thinking"] = {"type": "disabled"}
         if tool_defs := _tools_to_openai_schema(tools):
             payload["tools"] = tool_defs
 
@@ -389,6 +395,7 @@ class HeterogeneousModelRouter:
         completion_tokens = 0
         cached_tokens = 0
         finish_reason: str | None = None
+        saw_reasoning = False
         output_text_parts: list[str] = []
         pending_tool_calls: dict[int, dict[str, str]] = {}
 
@@ -418,6 +425,9 @@ class HeterogeneousModelRouter:
             if choice.get("finish_reason"):
                 finish_reason = str(choice["finish_reason"])
             delta = choice.get("delta") or {}
+
+            if delta.get("reasoning_content") or delta.get("reasoning"):
+                saw_reasoning = True
 
             content = delta.get("content")
             if content:
@@ -457,6 +467,28 @@ class HeterogeneousModelRouter:
                     arguments=args,
                 ),
             )
+
+        if not output_text_parts and not pending_tool_calls:
+            if finish_reason == "length" and saw_reasoning:
+                fallback_msg = (
+                    "（模型本次把输出额度都用在了内部思考上，没能生成正文回复。"
+                    "请在「设置 → 模型与 API」调大输出额度，"
+                    "或开启「快速响应（关闭深度思考）」后重试。）"
+                )
+            elif finish_reason == "length":
+                fallback_msg = (
+                    "（模型回复触及最大输出额度上限而被截断，未能生成正文。"
+                    "请在「设置 → 模型与 API」调大输出额度或设为「自动不限制」后重试。）"
+                )
+            else:
+                fallback_msg = (
+                    "（上游模型本次返回了空白正文，请稍后重试；如使用思考模型，"
+                    "可在「设置 → 模型与 API」中调大输出额度或开启「关闭深度思考」。）"
+                )
+            if ttft_ms == 0.0:
+                ttft_ms = (time.perf_counter() - t0) * 1000.0
+            output_text_parts.append(fallback_msg)
+            yield LLMStreamEvent(event_type="delta", delta=fallback_msg)
 
         if completion_tokens == 0 and output_text_parts:
             completion_tokens = estimate_tokens("".join(output_text_parts))
@@ -500,15 +532,17 @@ class HeterogeneousModelRouter:
     ) -> AsyncIterator[LLMStreamEvent]:
         base = slot_cfg.base_url or "http://127.0.0.1:11434"
         url = self._join_url(base, "api/chat")
+        options: dict[str, Any] = {"temperature": slot_cfg.temperature}
+        if slot_cfg.max_tokens is not None:
+            options["num_predict"] = slot_cfg.max_tokens
         payload: dict[str, Any] = {
             "model": slot_cfg.model,
             "messages": bundle_to_chat_messages(bundle),
             "stream": True,
-            "options": {
-                "temperature": slot_cfg.temperature,
-                "num_predict": slot_cfg.max_tokens,
-            },
+            "options": options,
         }
+        if slot_cfg.disable_thinking:
+            payload["think"] = False
         if tool_defs := _tools_to_openai_schema(tools):
             payload["tools"] = tool_defs
 
@@ -517,6 +551,7 @@ class HeterogeneousModelRouter:
         prompt_tokens = bundle.token_report.total_tokens
         completion_tokens = 0
         output_parts: list[str] = []
+        saw_tool_call = False
 
         async for raw_line in self.transport.stream_lines(
             url, headers={}, payload=payload, timeout=slot_cfg.timeout_sec
@@ -537,6 +572,7 @@ class HeterogeneousModelRouter:
                 yield LLMStreamEvent(event_type="delta", delta=content)
 
             for idx, tc in enumerate(msg.get("tool_calls") or []):
+                saw_tool_call = True
                 fn = tc.get("function") or {}
                 args = fn.get("arguments") or {}
                 if isinstance(args, str):
@@ -556,6 +592,16 @@ class HeterogeneousModelRouter:
                     chunk.get("eval_count") or estimate_tokens("".join(output_parts))
                 )
                 break
+
+        if not output_parts and not saw_tool_call:
+            fallback_msg = (
+                "（本地 Ollama 模型本次返回了空白正文，请检查模型状态，"
+                "或在「设置 → 模型与 API」中调大输出额度 / 关闭深度思考后重试。）"
+            )
+            if ttft_ms == 0.0:
+                ttft_ms = (time.perf_counter() - t0) * 1000.0
+            output_parts.append(fallback_msg)
+            yield LLMStreamEvent(event_type="delta", delta=fallback_msg)
 
         total_ms = (time.perf_counter() - t0) * 1000.0
         self.usage.record(
@@ -624,10 +670,14 @@ class HeterogeneousModelRouter:
                 "model": slot_cfg.model,
                 "messages": raw_messages,
                 "temperature": slot_cfg.temperature,
-                "max_tokens": slot_cfg.max_tokens,
                 "stream": False,
                 "response_format": {"type": "json_object"},
             }
+            if slot_cfg.max_tokens is not None:
+                payload["max_tokens"] = slot_cfg.max_tokens
+            if slot_cfg.disable_thinking:
+                payload["enable_thinking"] = False
+                payload["thinking"] = {"type": "disabled"}
             resp = await self.transport.post_json(
                 url, headers=headers, payload=payload, timeout=slot_cfg.timeout_sec
             )
@@ -641,16 +691,18 @@ class HeterogeneousModelRouter:
         elif slot_cfg.provider == "ollama":
             base = slot_cfg.base_url or "http://127.0.0.1:11434"
             url = self._join_url(base, "api/chat")
+            ollama_opts: dict[str, Any] = {"temperature": slot_cfg.temperature}
+            if slot_cfg.max_tokens is not None:
+                ollama_opts["num_predict"] = slot_cfg.max_tokens
             payload = {
                 "model": slot_cfg.model,
                 "messages": raw_messages,
                 "stream": False,
                 "format": "json",
-                "options": {
-                    "temperature": slot_cfg.temperature,
-                    "num_predict": slot_cfg.max_tokens,
-                },
+                "options": ollama_opts,
             }
+            if slot_cfg.disable_thinking:
+                payload["think"] = False
             resp = await self.transport.post_json(
                 url, headers={}, payload=payload, timeout=slot_cfg.timeout_sec
             )

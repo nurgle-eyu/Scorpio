@@ -14,7 +14,8 @@ models:
     model: "deepseek-chat"
     api_key_env: "COMPANION_CHAT_API_KEY"
     temperature: 0.7
-    max_tokens: 1024
+    max_tokens: 8192
+    disable_thinking: false
 
   # 后台记忆提炼 / Flush / Auto Dream 槽位（推荐低成本快速模型，异步执行不阻塞主回复 TTFT）
   memory:
@@ -23,7 +24,8 @@ models:
     model: "glm-4-flash"
     api_key_env: "COMPANION_MEMORY_API_KEY"
     temperature: 0.2
-    max_tokens: 1024
+    max_tokens: 8192
+    disable_thinking: false
 
   # 小说 / 长剧情创作槽位（缺省时自动回退至 chat 槽位）
   writing:
@@ -32,7 +34,8 @@ models:
     model: "kimi-k2"
     api_key_env: "COMPANION_WRITING_API_KEY"
     temperature: 0.85
-    max_tokens: 2048
+    max_tokens: 8192
+    disable_thinking: false
 
   # 可选向量模型槽位：enabled=false 或留空 model 时自动降级为纯 FTS5(Jieba) + memory_edges
   embedding:

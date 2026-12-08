@@ -126,6 +126,8 @@ class StandardMCPBridge:
 
         allowed: list[ToolSchema] = []
         for srv_cfg, _client, schema in self._tool_registry.values():
+            if not srv_cfg.enabled:
+                continue
             if (
                 mode in (InteractionMode.WRITING, InteractionMode.RP)
                 and not srv_cfg.allow_in_writing_mode
@@ -141,6 +143,15 @@ class StandardMCPBridge:
             self._idempotency_cache.popitem(last=False)
         return result
 
+    @staticmethod
+    def _disabled_tool_result(call: ToolCallRequest) -> VerifiedToolResult:
+        return VerifiedToolResult(
+            call_id=call.call_id,
+            tool_name=call.tool_name,
+            status="failed",
+            error="MCP tool is disabled in configuration.",
+        )
+
     async def execute(
         self,
         call: ToolCallRequest,
@@ -148,17 +159,12 @@ class StandardMCPBridge:
         confirm_cb: Callable[[ToolCallRequest], Awaitable[bool]] | None = None,
     ) -> VerifiedToolResult:
         """Execute a tool call with idempotency, mode isolation, HITL, and G1 receipt."""
-        if call.call_id in self._idempotency_cache:
-            return self._idempotency_cache[call.call_id]
-
         if not self.config.enabled:
-            return self._remember_result(
-                VerifiedToolResult(
-                    call_id=call.call_id,
-                    tool_name=call.tool_name,
-                    status="failed",
-                    error="MCP bridge is disabled in configuration.",
-                )
+            return VerifiedToolResult(
+                call_id=call.call_id,
+                tool_name=call.tool_name,
+                status="failed",
+                error="MCP bridge is disabled in configuration.",
             )
 
         if call.tool_name not in self._tool_registry:
@@ -186,22 +192,23 @@ class StandardMCPBridge:
             )
 
         srv_cfg, client, schema = entry
+        if not srv_cfg.enabled:
+            return self._disabled_tool_result(call)
 
         # Mode isolation: writing/RP disables real-life tools by default
         if (
             mode in (InteractionMode.WRITING, InteractionMode.RP)
             and not srv_cfg.allow_in_writing_mode
         ):
-            return self._remember_result(
-                VerifiedToolResult(
-                    call_id=call.call_id,
-                    tool_name=call.tool_name,
-                    status="blocked_by_mode",
-                    error=(
-                        f"Real-life MCP tool '{call.tool_name}' is disabled in {mode.value} mode."
-                    ),
-                )
+            return VerifiedToolResult(
+                call_id=call.call_id,
+                tool_name=call.tool_name,
+                status="blocked_by_mode",
+                error=f"Real-life MCP tool '{call.tool_name}' is disabled in {mode.value} mode.",
             )
+
+        if call.call_id in self._idempotency_cache:
+            return self._idempotency_cache[call.call_id]
 
         # HITL confirmation for side-effect operations
         if schema.has_side_effects:
@@ -224,6 +231,9 @@ class StandardMCPBridge:
                     )
                 )
 
+        # The configuration may change while awaiting approval.
+        if not self.config.enabled or not srv_cfg.enabled:
+            return self._disabled_tool_result(call)
         # Real execution against MCP server
         try:
             ok, output, error = await client.call_tool(call.tool_name, call.arguments)

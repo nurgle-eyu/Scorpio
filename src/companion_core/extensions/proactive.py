@@ -92,6 +92,13 @@ class ProactiveTriggerScheduler:
     def enabled(self) -> bool:
         return self.config.enabled
 
+    def set_enabled(self, enabled: bool) -> None:
+        if enabled == self.config.enabled:
+            return
+        self.config.enabled = enabled
+        if not enabled and self._task is not None and not self._task.done():
+            self._task.cancel()
+
     def _can_dispatch_now(self, companion_id: str, now_dt: datetime) -> bool:
         if is_in_quiet_hours(
             now_dt, self.config.quiet_hours_start, self.config.quiet_hours_end
@@ -192,6 +199,8 @@ class ProactiveTriggerScheduler:
 
         for cid in targets:
             candidate = await self.evaluate_companion(cid)
+            if not self.config.enabled:
+                break
             if candidate is None:
                 continue
             delivered = True
@@ -236,6 +245,8 @@ class ProactiveTriggerScheduler:
 
     async def start(self, interval_sec: float = 60.0) -> None:
         """Start optional background polling loop (no-op when disabled)."""
+        if self._task is not None and self._task.cancelling():
+            await self.stop()
         if not self.config.enabled or (self._task is not None and not self._task.done()):
             return
 

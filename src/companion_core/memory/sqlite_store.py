@@ -745,6 +745,14 @@ class SQLiteMemoryStore:
             for r in rows
         ]
 
+    def last_user_turn_at(self) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT created_at FROM raw_messages WHERE role = 'user' "
+                "ORDER BY julianday(created_at) DESC LIMIT 1"
+            ).fetchone()
+        return str(row["created_at"]) if row is not None else None
+
     def count_user_turns_since(self, scope: str, since_iso: str | None = None) -> int:
         """Count user turns recorded in `scope` since `since_iso` (for Auto Dream scheduling)."""
         with self._connect() as conn:

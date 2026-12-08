@@ -1,6 +1,6 @@
 # 3 分钟快速开始指南（Quick Start）
 
-本指南帮助你在全新的 Windows / Linux / macOS 环境中 **3 分钟内**完成 `Companion Core` 启动，零 Docker、零外置数据库、零 Node.js 构建依赖。
+开箱验收目标是从克隆到 Web 调试台收到首条回复少于 **3 分钟**，其中包含项目依赖下载和安装。首次安装耗时取决于 Python 包源的网络吞吐。
 
 ---
 
@@ -11,15 +11,28 @@
 
 ---
 
-## 第一步：安装依赖（约 30 秒）
+## 第一步：安装运行依赖
 
 ```bash
 git clone https://github.com/<your-org>/companion-core.git
 cd companion-core
-uv sync
+uv sync --locked --no-dev
 ```
 
-> 若希望启用本地向量检索（可选），可安装 `vec` 扩展：`uv sync --extra vec`。未安装或未配置 Embedding 模型时，内核自动无缝降级为 `FTS5(Jieba) + memory_edges`，绝不报错。
+开发和测试可用 `uv sync --locked` 安装开发依赖。需要本地向量检索时，可用 `uv sync --locked --no-dev --extra vec` 安装扩展。默认使用 `FTS5(Jieba) + memory_edges`。
+
+### 使用 PyPI 镜像
+
+如果 `files.pythonhosted.org` 下载慢或无法访问，可用可达的 PyPI 镜像获取锁定的运行依赖。以下命令以清华镜像为例，可将地址替换成组织内的 PyPI 镜像。
+
+```bash
+uv venv --allow-existing
+uv export --quiet --locked --no-dev --no-emit-project --output-file .venv/requirements.lock.txt
+uv pip sync --require-hashes --default-index https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/ .venv/requirements.lock.txt
+uv pip install --no-deps --default-index https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/ -e .
+```
+
+镜像安装使用 `uv.lock` 导出的固定版本和分发文件哈希。要加入可选向量依赖，在导出命令中加 `--extra vec`。安装完成后，使用下方的 `uv run --no-sync` 直接运行。
 
 ---
 
@@ -62,22 +75,22 @@ COMPANION_SERVER_TOKEN=my-local-secret-token
 
 ```bash
 # 日常陪伴模板（林晚）
-uv run companion init linwan --from-template daily_companion
+uv run --no-sync companion init linwan --from-template daily_companion
 
 # 小说与剧情共创模板（沈砚，含 Lorebook 与隔离工作区 demo_story）
-uv run companion init shenyan --from-template novel_partner
+uv run --no-sync companion init shenyan --from-template novel_partner
 ```
 
 也可以直接从社区 CCv2 / CCv3 角色卡初始化：
 
 ```bash
-uv run companion init luna --from-card ./path/to/luna_v3.png
+uv run --no-sync companion init luna --from-card ./path/to/luna_v3.png
 ```
 
 启动本地服务（默认仅监听 `127.0.0.1:8000`，Fail-Closed 鉴权）：
 
 ```bash
-uv run companion serve --config config.yaml
+uv run --no-sync companion serve --config config.yaml
 ```
 
 打开浏览器访问 **`http://127.0.0.1:8000/`**：

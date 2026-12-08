@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 
 from companion_core.core.types import IncomingMessage, InteractionMode, ToolCallRequest
+from companion_core.safety.memory_guard import PromptInjectionGuard
 from companion_core.safety.sandbox import SandboxViolationError, validate_identifier
 from companion_core.server.auth import AuthRegistry, authorize_websocket
 from companion_core.server.runtime import CompanionServerRuntime
@@ -57,12 +58,26 @@ async def companion_ws(
     await websocket.accept(subprotocol=subprotocol)
 
     pending_confirms: dict[str, asyncio.Future[bool]] = {}
-    active_turn_tasks: dict[str, asyncio.Task[None]] = {}
+    message_tasks: dict[asyncio.Task[None], tuple[str, str | None]] = {}
     send_lock = asyncio.Lock()
 
     async def safe_send(payload: dict[str, Any]) -> None:
         async with send_lock:
             await websocket.send_json(payload)
+
+    async def _send_dream_notices(queue: asyncio.Queue[None]) -> None:
+        while True:
+            await queue.get()
+            await safe_send({
+                "type": "dream_notice",
+                "companion_id": valid_cid,
+                "message": "刚刚整理好了日记本",
+            })
+
+    can_read_memory = principal.has_any_scope(("admin", "debug"))
+    dream_queue: asyncio.Queue[None] = asyncio.Queue(maxsize=1)
+    runtime.dream_notices.setdefault(valid_cid, set()).add(dream_queue)
+    dream_task = asyncio.create_task(_send_dream_notices(dream_queue))
 
     async def _run_coalesced_message(msg: IncomingMessage) -> None:
         turn = await runtime.coalescer.submit(msg)
@@ -71,13 +86,9 @@ async def companion_ws(
             return
 
         turn_id = turn.turn_id
-        await safe_send(
-            {
-                "type": "turn_started",
-                "turn_id": turn_id,
-                "coalesced_msg_ids": turn.raw_msg_ids,
-            }
-        )
+        task = asyncio.current_task()
+        assert task is not None
+        message_tasks[task] = (msg.msg_id, turn_id)
 
         async def _confirm_cb(call: ToolCallRequest) -> bool:
             loop = asyncio.get_running_loop()
@@ -100,14 +111,40 @@ async def companion_ws(
                     "call_id": call_id,
                     "tool_name": tool_name,
                     "status": ev_status,
-                    "detail": detail,
+                    "detail": (
+                        PromptInjectionGuard.sanitize_output_secrets(detail)[0]
+                        if detail is not None else None
+                    ),
                 }
             )
 
         workspace_id = (
             turn.scope.split(":", 1)[1] if turn.scope.startswith("workspace:") else None
         )
+        streamed_any = False
+
+        async def _on_text_delta(delta: str) -> None:
+            nonlocal streamed_any
+            if not delta:
+                return
+            streamed_any = True
+            await safe_send(
+                {
+                    "type": "bubble_delta",
+                    "turn_id": turn_id,
+                    "bubble_index": 0,
+                    "delta": delta,
+                }
+            )
+
         try:
+            await safe_send(
+                {
+                    "type": "turn_started",
+                    "turn_id": turn_id,
+                    "coalesced_msg_ids": turn.raw_msg_ids,
+                }
+            )
             ctx, trace = await runtime.run_turn(
                 companion_id=valid_cid,
                 session_id=valid_sid,
@@ -118,18 +155,20 @@ async def companion_ws(
                 turn_id=turn_id,
                 confirm_cb=_confirm_cb,
                 on_tool_event=_on_tool_event,
+                on_text_delta=_on_text_delta,
             )
             for bubble in ctx.output_bubbles:
-                if bubble.delay_ms > 0:
+                if bubble.bubble_index > 0 and bubble.delay_ms > 0:
                     await asyncio.sleep(min(bubble.delay_ms, 50) / 1000.0)
-                await safe_send(
-                    {
-                        "type": "bubble_delta",
-                        "turn_id": turn_id,
-                        "bubble_index": bubble.bubble_index,
-                        "delta": bubble.content,
-                    }
-                )
+                if not streamed_any or bubble.bubble_index > 0:
+                    await safe_send(
+                        {
+                            "type": "bubble_delta",
+                            "turn_id": turn_id,
+                            "bubble_index": bubble.bubble_index,
+                            "delta": bubble.content,
+                        }
+                    )
                 await safe_send(
                     {
                         "type": "bubble_done",
@@ -138,16 +177,27 @@ async def companion_ws(
                         "content": bubble.content,
                     }
                 )
+            recalled_notes = [
+                {
+                    "id": item.item.id,
+                    "content": PromptInjectionGuard.sanitize_output_secrets(item.item.content)[0],
+                    "created_at": item.item.event_time or item.item.recorded_at,
+                }
+                for item in ctx.recalled_memories[:5]
+                if can_read_memory and item.item.content.strip()
+            ]
             await safe_send(
                 {
                     "type": "turn_completed",
                     "turn_id": turn_id,
+                    "bubbles": [bubble.content for bubble in ctx.output_bubbles],
                     "trace_summary": {
                         "turn_id": trace["turn_id"],
                         "latency_ms": trace["latency_ms"],
                         "llm_usage": trace["llm_usage"],
                         "crisis_triggered": trace["crisis_triggered"],
                         "bubbles_count": len(ctx.output_bubbles),
+                        "recalled_notes": recalled_notes,
                     },
                 }
             )
@@ -159,8 +209,6 @@ async def companion_ws(
                 }
             )
             raise
-        finally:
-            active_turn_tasks.pop(turn_id, None)
 
     try:
         while True:
@@ -202,7 +250,8 @@ async def companion_ws(
                     attachments=list(raw_event.get("attachments") or []),
                 )
                 task = asyncio.create_task(_run_coalesced_message(msg))
-                active_turn_tasks[msg_id] = task
+                message_tasks[task] = (msg_id, None)
+                task.add_done_callback(message_tasks.pop)
 
             elif ev_type == "tool_confirm":
                 call_id = str(raw_event.get("call_id") or "")
@@ -213,16 +262,22 @@ async def companion_ws(
 
             elif ev_type == "interrupt":
                 target_turn = str(raw_event.get("turn_id") or "")
-                for key, task in list(active_turn_tasks.items()):
-                    if not target_turn or key == target_turn:
+                for task, (msg_id, turn_id) in message_tasks.items():
+                    if not target_turn or target_turn in (msg_id, turn_id):
                         task.cancel()
     except WebSocketDisconnect:
         pass
     finally:
+        subscribers = runtime.dream_notices[valid_cid]
+        subscribers.discard(dream_queue)
+        if not subscribers:
+            del runtime.dream_notices[valid_cid]
         for fut in pending_confirms.values():
             if not fut.done():
                 fut.set_result(False)
-        for task in list(active_turn_tasks.values()):
+        remaining_tasks = [dream_task, *message_tasks]
+        for task in remaining_tasks:
             task.cancel()
+        for task in remaining_tasks:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task

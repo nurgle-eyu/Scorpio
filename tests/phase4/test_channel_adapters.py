@@ -36,6 +36,21 @@ from companion_core.llm.mock_router import MockModelRouter
 from companion_core.server.runtime import CompanionServerRuntime
 
 
+def test_enabled_webhooks_require_verification_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("COMPANION_ONEBOT_SECRET", raising=False)
+    monkeypatch.delenv("COMPANION_TELEGRAM_WEBHOOK_SECRET", raising=False)
+    monkeypatch.delenv("COMPANION_WECOM_CALLBACK_TOKEN", raising=False)
+    for adapter in (
+        OneBotV11Adapter(OneBotChannelConfig(enabled=True)),
+        TelegramAdapter(TelegramChannelConfig(enabled=True)),
+        DiscordAdapter(DiscordChannelConfig(enabled=True)),
+        WeComWebhookAdapter(WeComChannelConfig(enabled=True)),
+    ):
+        assert not adapter.verify_incoming({}, b"{}")
+
+
 @pytest.mark.asyncio
 async def test_onebot_v11_signature_parsing_and_multibubble_delivery(
     monkeypatch: pytest.MonkeyPatch,
@@ -398,5 +413,29 @@ async def test_channel_dispatcher_and_webhook_router_end_to_end(
             assert data["accepted"] is True
             assert data["reason"] == "delivered"
             assert delivered_texts
+
+            for update_id, mode in ((8, "writing"), (9, "rp")):
+                creative = client.post(
+                    "/extensions/channels/telegram/webhook",
+                    headers={"X-Telegram-Bot-Api-Secret-Token": "hook-secret"},
+                    json={
+                        "update_id": update_id,
+                        "message": {
+                            "message_id": update_id,
+                            "from": {"id": 321},
+                            "chat": {"id": 321, "type": "private"},
+                            "text": f"/{mode} 钟楼的虚构暗号",
+                        },
+                    },
+                ).json()["inbound"]
+                assert creative["workspace_id"].startswith(f"{mode}_")
+                assert creative["session_id"] == data["inbound"]["session_id"]
+
+            real_messages = await runtime.memory.get_recent_messages(
+                "linwan", "character", data["inbound"]["session_id"]
+            )
+            assert [msg.content for msg in real_messages if msg.role == "user"] == [
+                "今晚下班好累呀"
+            ]
     finally:
         await dispatcher.close()

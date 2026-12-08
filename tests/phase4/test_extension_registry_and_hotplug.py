@@ -10,8 +10,8 @@ from companion_core.config import AppConfig, MCPConfig
 from companion_core.core.clock import VirtualClock
 from companion_core.core.pipeline import CompanionPipeline
 from companion_core.core.state_manager import LocalStateManager
-from companion_core.core.types import CoalescedTurn, InteractionMode
-from companion_core.extensions.config import ExtensionsConfig
+from companion_core.core.types import CoalescedTurn, InteractionMode, ToolCallRequest
+from companion_core.extensions.config import ExtensionDisabledError, ExtensionsConfig
 from companion_core.extensions.memory_adapters import (
     InMemoryMem0Transport,
     Mem0BackendAdapter,
@@ -104,7 +104,6 @@ async def test_hotplug_individual_plugin_toggles(tmp_path: Path) -> None:
 
     dispatcher = registry.build_channel_dispatcher()
     assert set(dispatcher.list_adapters().keys()) == {"telegram"}
-    await dispatcher.close()
 
     mcp_cfgs = registry.build_mcp_server_configs(offline_search=True)
     assert [m.name for m in mcp_cfgs] == ["example_music_together"]
@@ -120,6 +119,17 @@ async def test_hotplug_individual_plugin_toggles(tmp_path: Path) -> None:
         discovered = await bridge.list_tools(InteractionMode.CHAT)
         tool_names = {t.name for t in discovered}
         assert {"web_search", "list_reminders", "music_get_status"}.issubset(tool_names)
+        search = ToolCallRequest(
+            call_id="search",
+            tool_name="web_search",
+            arguments={"query": "乌龙茶"},
+        )
+        assert (await bridge.execute(search, InteractionMode.CHAT)).status == "success"
+        registry.set_plugin_enabled("mcp.web_search", False)
+        assert "web_search" not in {t.name for t in await bridge.list_tools(InteractionMode.CHAT)}
+        assert (await bridge.execute(search, InteractionMode.CHAT)).status == "failed"
+        registry.set_plugin_enabled("mcp.web_search", True)
+        assert "web_search" in {t.name for t in await bridge.list_tools(InteractionMode.CHAT)}
     finally:
         await bridge.close()
 
@@ -127,7 +137,11 @@ async def test_hotplug_individual_plugin_toggles(tmp_path: Path) -> None:
         cfg, bundle, clock=clock, mem0_transport=InMemoryMem0Transport()
     )
     assert isinstance(ext_mem, Mem0BackendAdapter)
-    await ext_mem.close()
+    registry.set_plugin_enabled("proactive.scheduler", True)
+    scheduler = registry.build_proactive_scheduler(
+        bundle_manager=bundle, state_manager=state_mgr, clock=clock
+    )
+    await scheduler.start()
 
     mw = registry.attach_to_pipeline(pipeline)
     assert mw is not None and mw in pipeline.middlewares
@@ -149,6 +163,15 @@ async def test_hotplug_individual_plugin_toggles(tmp_path: Path) -> None:
 
     # Disable all plugins dynamically and detach cleanly
     registry.disable_all()
+    assert not scheduler.enabled
+    assert (await scheduler.tick_once()).status == "disabled"
+    await scheduler.stop()
+    with pytest.raises(ExtensionDisabledError):
+        await dispatcher.dispatch_webhook("telegram", {})
+    with pytest.raises(ExtensionDisabledError):
+        await ext_mem.retrieve_cold("linwan", "乌龙茶")
+    await dispatcher.close()
+    await ext_mem.close()
     registry.detach_from_pipeline(pipeline)
     assert all(not p.enabled for p in registry.list_plugins())
     assert pipeline.middlewares == []

@@ -23,6 +23,8 @@
 
 每个通道入站事件均通过 `build_safe_session_id(channel, chat_type, chat_id, user_id)` 生成确定性、无路径穿越字符的 `session_id`（`<= 64` 字符），确保不同私聊用户与群聊成员之间不会串台。
 
+挂载入站 Webhook 前需配置对应的验签密钥或公钥。凭据缺失时，Webhook 返回 401。`/writing` 和 `/rp` 未指定 `/ws <id>` 时，使用各通道会话下按模式分开的工作区。
+
 ## 代码挂载示例
 
 ```python

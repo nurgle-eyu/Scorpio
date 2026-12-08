@@ -63,7 +63,7 @@ class DiscordAdapter(ChannelAdapter):
 
     def verify_incoming(self, headers: Mapping[str, str], raw_body: bytes) -> bool:
         if not self.config.public_key_hex:
-            return True
+            return False
         sig = (get_header_ci(headers, "x-signature-ed25519") or "").strip()
         ts = (get_header_ci(headers, "x-signature-timestamp") or "").strip()
         if not sig or not ts:
@@ -206,6 +206,8 @@ class DiscordAdapter(ChannelAdapter):
         client = self._client()
         results: list[ChannelDeliveryResult] = []
         for item in formatted:
+            if not self.enabled:
+                break
             try:
                 resp = await client.post(url, json=item.payload, headers=headers)
                 resp.raise_for_status()

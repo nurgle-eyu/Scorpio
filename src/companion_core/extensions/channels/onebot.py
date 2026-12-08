@@ -80,7 +80,7 @@ class OneBotV11Adapter(ChannelAdapter):
     def verify_incoming(self, headers: Mapping[str, str], raw_body: bytes) -> bool:
         secret = resolve_env_secret(self.config.webhook_secret_env)
         if not secret:
-            return True
+            return False
         sig_header = (get_header_ci(headers, "x-signature") or "").strip()
         if not sig_header.lower().startswith("sha1="):
             return False
@@ -205,6 +205,8 @@ class OneBotV11Adapter(ChannelAdapter):
         results: list[ChannelDeliveryResult] = []
         client = self._client()
         for item in formatted:
+            if not self.enabled:
+                break
             try:
                 resp = await client.post(url, json=item.payload, headers=headers)
                 resp.raise_for_status()

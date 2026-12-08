@@ -21,6 +21,10 @@ dependencies = [
 vec = [
     "sqlite-vec>=0.1.6",
 ]
+desktop = [
+    "pywebview>=5.3",
+    "pyinstaller>=6.10",
+]
 
 [dependency-groups]
 dev = [
@@ -43,6 +47,7 @@ packages = ["src/companion_core"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-ra"
 

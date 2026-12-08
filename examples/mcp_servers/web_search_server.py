@@ -15,7 +15,6 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 
@@ -30,44 +29,44 @@ FetchProvider = Callable[[str, int], str]
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
-def validate_public_http_url(raw_url: str) -> str:
-    """Block file://, localhost, and private/link-local SSRF targets."""
-    parsed = urlparse(raw_url.strip())
-    if parsed.scheme not in {"http", "https"}:
-        raise ValueError(f"Unsupported URL scheme: {parsed.scheme!r} (only http/https allowed).")
-    host = (parsed.hostname or "").strip().lower()
-    if not host or host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
-        raise ValueError(f"Blocked local/loopback hostname: {host!r}")
+def _require_public_ip(address: str) -> None:
+    ip = ipaddress.ip_address(address)
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if not ip.is_global or ip.is_reserved or ip.is_multicast or "%" in address:
+        raise ValueError("Blocked non-public IP target.")
 
+
+def validate_public_http_url(raw_url: str) -> str:
+    """Check URL syntax and literal addresses without making an offline DNS request."""
+    url = httpx.URL(raw_url.strip())
+    if url.scheme not in {"http", "https"} or url.userinfo:
+        raise ValueError("Only HTTP/HTTPS URLs without credentials are allowed.")
+    host = url.raw_host.decode("ascii").rstrip(".")
+    if not host or host == "localhost" or host.endswith((".localhost", ".local")):
+        raise ValueError("Blocked local or missing hostname.")
     try:
-        ip_obj = ipaddress.ip_address(host)
-        if (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_reserved
-            or ip_obj.is_multicast
-        ):
-            raise ValueError(f"Blocked non-public IP target: {host!r}")
-    except ValueError as exc:
-        if "Blocked non-public IP target" in str(exc):
-            raise
-        # Domain name: best-effort DNS check without failing if offline
-        try:
-            infos = socket.getaddrinfo(host, None)
-            for info in infos:
-                addr_str = info[4][0]
-                ip_resolved = ipaddress.ip_address(addr_str)
-                if (
-                    ip_resolved.is_private
-                    or ip_resolved.is_loopback
-                    or ip_resolved.is_link_local
-                    or ip_resolved.is_reserved
-                ):
-                    raise ValueError(f"Domain '{host}' resolves to blocked internal IP {addr_str}.")
-        except OSError:
-            pass
-    return raw_url.strip()
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        return str(url)
+    _require_public_ip(str(literal))
+    return str(url)
+
+
+def _resolve_public_address(url: httpx.URL) -> str:
+    host = url.raw_host.decode("ascii")
+    port = url.port or (443 if url.scheme == "https" else 80)
+    try:
+        records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError("Could not resolve a public address.") from exc
+    addresses = [record[4][0] for record in records]
+    if not addresses:
+        raise ValueError("No address was returned for the hostname.")
+    for address in addresses:
+        _require_public_ip(address)
+    return addresses[0]
 
 
 def _offline_search(query: str, max_results: int) -> list[dict[str, str]]:
@@ -118,8 +117,16 @@ def _live_ddg_search(query: str, max_results: int) -> list[dict[str, str]]:
 
 
 def _live_fetch_summary(url: str, max_chars: int) -> str:
-    resp = httpx.get(url, timeout=8.0, follow_redirects=False)
-    resp.raise_for_status()
+    target = httpx.URL(url)
+    address = _resolve_public_address(target)
+    with httpx.Client(timeout=8.0, follow_redirects=False, trust_env=False) as client:
+        # Connect to the verified address and keep the original HTTP host and TLS identity.
+        resp = client.get(
+            target.copy_with(host=address),
+            headers={"Host": target.netloc.decode("ascii")},
+            extensions={"sni_hostname": target.raw_host.decode("ascii").rstrip(".")},
+        )
+        resp.raise_for_status()
     plain = " ".join(_HTML_TAG_RE.sub(" ", resp.text).split())
     return plain[:max_chars]
 
@@ -161,7 +168,7 @@ def create_server(
             return False, "Missing required argument: url."
         try:
             safe_url = validate_public_http_url(raw_url)
-        except ValueError as exc:
+        except (ValueError, httpx.InvalidURL) as exc:
             return False, str(exc)
         max_chars = max(100, min(int(args.get("max_chars") or 1200), 4000))
         if fetch_provider is not None:
@@ -169,7 +176,10 @@ def create_server(
         elif use_offline:
             summary = f"[offline summary] {safe_url} 页面公开摘要内容。"
         else:
-            summary = _live_fetch_summary(safe_url, max_chars)
+            try:
+                summary = _live_fetch_summary(safe_url, max_chars)
+            except (ValueError, httpx.HTTPError) as exc:
+                return False, str(exc)
         return True, summary[:max_chars]
 
     server.register_tool(

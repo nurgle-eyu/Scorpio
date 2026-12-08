@@ -44,7 +44,7 @@
 | 阶段 | 核心边界与唯一焦点 | 严禁提前越界事项 | 硬性准出条件（Exit Gate） |
 |---|---|---|---|
 | **Phase 0** | `uv` 工程骨架、配置 Schema、Soul Bundle 读写、SQLite 全套 DDL + Jieba FTS5 + `sqlite-vec` 降级 + 边查询、`StateManager`、8 钩子管线、防抖、`Anti-Junk Gate`、虚拟时钟、`MockModelRouter` 与离线测试骨架 | 禁止调用真实外部 LLM API；禁止写前端 UI；禁止实现 MCP 真实连接或 CCv3 解析 | `uv run pytest` 全绿；验证 G2 隔离、G3 纠错失效、G6 删库重建与状态回滚、Prefix Cache 段1/2 100% 字节稳定、防抖聚合 |
-| **Phase 1** | 真实异构 `ModelRouter`、`Pre-Compaction Flush`、`Auto Dream`、三级遗忘再巩固、R1 vs R2 / 预检索 vs Agentic / `persona_note` 对照实现、角色去 AI 味候选实现、完整 `eval` CLI（12 诊断集 + AI 味黑名单 + 50~100 轮 User Simulator + 盲评导出） | 禁止硬编码锁定单一记忆路线或单一厂商模型；禁止开发 Web UI | Mock 跑通全套 `eval` 流水线；若有真实 API Key 则跑完对照实验输出《Phase 1 选型结论报告》并更新默认配置；**若缺失真实 API Key 则暂停自动交接并汇报用户** |
+| **Phase 1** | 真实异构 `ModelRouter`、`Pre-Compaction Flush`、`Auto Dream`、三级遗忘再巩固、R1 vs R2 / 预检索 vs Agentic / `persona_note` 对照实现、角色去 AI 味候选实现、完整 `eval` CLI（12 诊断集 + AI 味黑名单 + 50~100 轮 User Simulator + 盲评导出） | 禁止硬编码锁定单一记忆路线或单一厂商模型；禁止开发 Web UI | Mock 跑通全套 `eval` 流水线；真实评测显式启用、已设费用上限且凭据可用时跑完对照实验输出《Phase 1 选型结论报告》并更新默认配置；**若缺失真实 API Key 则暂停自动交接并汇报用户** |
 | **Phase 2** | CCv2/CCv3（PNG/JSON/`.charx`）+ Lorebook 引擎、对话式创建角色、`relationship_friction` 开关模块、分条气泡节奏、反复读监控、标准 MCP Client（含真实性校验与确认回调）、心理危机温和破壁、FastAPI WS + **OpenAI 兼容接口（`/v1/models`, `/v1/chat/completions`）**、导入/脱敏导出 CLI | 禁止过度设计复杂前端；禁止引入外部数据库 | **P0 红线 G1~G6 100% 自动化通过**；实测 OpenAI SDK 流式接入通过；CCv3 + Lorebook 导入测试通过；至少 1 个本地/模拟 MCP Server 端到端通过 |
 | **Phase 3** | 轻量静态 Web 调试台（聊天气泡 / Context X-Ray / 记忆与工作区编辑 / 手动 Dream / 时间快进）、2 个高质量示例伴侣模板（陪伴 + 写作）、中英文 `README.md` / 插件开发文档 / `config.example.yaml`、长程压测回归与 `v0.1.0` 发布准备 | 禁止引入需要用户单独运行 Node/构建链的前端启动流程（必须静态打包随 `companion serve` 一键启动） | 干净环境验证 3 分钟开箱启动；本地同步路径 P95 <= 80ms；100 轮闭环回归满足 P1 指标；打本地 `v0.1.0` 验收记录 |
 | **Phase 4** | 官方标准生态插件包与适配层：IM 通道适配器骨架与测试（OneBot/Telegram/Discord）、标准生活 MCP 示例（搜索/时间/本地音乐模拟）、可选外部记忆插件接口示例（Mem0/Letta Adapter）、流式语音/Live2D 桥接协议与示例 | 禁止破坏 v0.1 核心内核接口兼容性；禁止接入违规个人号逆向协议；**禁止在 Phase 4 后继续自动开启新对话** | 所有 Phase 0~3 回归测试保持 100% 绿灯；各插件可独立启用/禁用；完成 `docs/PHASE_STATE.json` 终态标记 `all_completed` 并结束自动链 |
@@ -58,15 +58,14 @@
 1. **启动自检**：对话开始先读取 `docs/PHASE_STATE.json` 与 `docs/HANDOFF_LOG.md`，确认自己负责的 `current_phase` 及上一阶段遗留备注，严禁偏离。
 2. **闭环验证**：完成本阶段所有编码后，必须运行全套单元测试、集成测试与本阶段 Exit Gate 核验，输出真实命令执行结果（不得臆测“应该通过”）。
 3. **本地存档**：
-   - 更新 `docs/PHASE_STATE.json`（标记本阶段 `completed`，推进 `current_phase` 为下一阶段，记录验证摘要与唯一 `handoff_token` 防重）。
+   - 更新 `docs/PHASE_STATE.json`（标记本阶段 `completed`，保留下阶段 `pending`，记录验证摘要；由交接脚本原子认领唯一 `handoff_token`）。
    - 在 `docs/HANDOFF_LOG.md` 追加本阶段完成清单、关键文件、验证数据与下阶段注意事项。
-   - 若当前目录已初始化 Git，执行本地 `git add` + `git commit`（严禁 `git push`）。
+   - 若当前目录已初始化 Git，仅暂存已审阅的本阶段文件，核对完整暂存区后本地提交（严禁 `git push`）。
 4. **自动开启下一阶段新对话**：
    - 仅当 **本阶段 Exit Gate 全部通过** 且 **当前阶段不是 Phase 4** 且 **不存在需要人工介入的阻断项**（如 Phase 1 缺少真实 API Key）时，调用 Antigravity 本地 `ConversationService/CreateConversation` 接口创建下一阶段新对话。
    - 请求必须携带 `"projectId": "$ANTIGRAVITY_PROJECT_ID"`、清晰标题（如 `[Companion Core] Phase 1: 真实模型接入与双核心选型`）、标签 `["companion-core", "auto-dev", "phase-1"]` 与标准阶段启动 Prompt。
-5. **关于 Turbo 权限继承（重要边界说明）**：
-   - `ConversationService/CreateConversation` 接口**不提供**修改权限模式的参数，Agent **严禁**试图篡改宿主配置绕过权限。
-   - 请由用户在 Antigravity **Project Settings（项目 `D:\companion-core`）** 中一次性将 **Auto-Execution Policy** 设为 **Turbo / Always Proceed**；由于每次交接均在同一 `projectId` 下创建新对话，所有新对话将**自动合法继承项目的 Turbo 权限**。
+5. **项目权限与回执**：用户指定本项目自动化使用 Turbo（旧版终端策略为 Always Proceed）。从 Antigravity 项目或对话设置核验实际值；仓库记录的是期望。创建成功先持久化回执，确认新对话权限后才推进 `current_phase`。Default 或回执不明时复用既有交接记录排查，禁止重复创建。详见交接 Skill。
+   - 宿主若提供正式的项目权限选择器，可按此次授权将本项目设为 Turbo 并回读原对话的实际值。仅能读取或没有连接时，报告具体设置入口。权限变更仅限此项目。
 6. **熔断与停机规则**：
    - 同一问题连续尝试修复 **3 次** 仍失败 → 立即停止，将 `PHASE_STATE.json` 状态置为 `blocked`，写入详细排障上下文后汇报用户，**禁止**强行开启下一阶段对话。
    - Phase 4 验收通过并写完最终交付总结后 → 将状态置为 `all_completed`，**终止自动开新对话**。

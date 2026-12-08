@@ -1,0 +1,108 @@
+param(
+    [switch]$SkipFrontendBuild,
+    [switch]$OneFile,
+    [switch]$SmokeTest
+)
+
+$ErrorActionPreference = "Stop"
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$FrontendDir = Join-Path $RepoRoot "frontend"
+$SpecPath = Join-Path $PSScriptRoot "companion_core.spec"
+$PyInstaller = Join-Path $RepoRoot ".venv\Scripts\pyinstaller.exe"
+
+if (-not $SkipFrontendBuild) {
+    Write-Host "[1/3] Building React frontend -> web/ ..." -ForegroundColor Cyan
+    Push-Location $FrontendDir
+    try {
+        if (-not (Test-Path (Join-Path $FrontendDir "node_modules"))) {
+            npm install
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        npm run build
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+        Pop-Location
+    }
+}
+
+if (-not (Test-Path $PyInstaller)) {
+    Write-Error "PyInstaller not found at $PyInstaller. Install desktop extras first: uv pip install pywebview pyinstaller"
+}
+
+$RunningProcs = Get-Process -Name "CompanionCore" -ErrorAction SilentlyContinue
+if ($RunningProcs) {
+    $Pids = ($RunningProcs | Select-Object -ExpandProperty Id) -join ", "
+    Write-Error "CompanionCore.exe is currently running (PID: $Pids). Please close it before rebuilding so dist\CompanionCore can be updated cleanly."
+}
+
+$DistDir = Join-Path $RepoRoot "dist\CompanionCore"
+$PreserveItems = @("companions", "global", "config.yaml", ".env")
+$BackupDir = $null
+$BackedUpNames = @()
+
+if (-not $OneFile -and (Test-Path $DistDir)) {
+    $ExistingToSave = @()
+    foreach ($name in $PreserveItems) {
+        $src = Join-Path $DistDir $name
+        if (Test-Path -LiteralPath $src) {
+            $ExistingToSave += $name
+        }
+    }
+    if ($ExistingToSave.Count -gt 0) {
+        $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
+        $BackupDir = Join-Path $RepoRoot "build\_userdata_backup_$Stamp"
+        New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
+        foreach ($name in $ExistingToSave) {
+            $src = Join-Path $DistDir $name
+            $dst = Join-Path $BackupDir $name
+            Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+            $BackedUpNames += $name
+        }
+        Write-Host "Backed up existing user data ($($BackedUpNames -join ', ')) -> $BackupDir" -ForegroundColor Yellow
+    }
+}
+
+Write-Host "[2/3] Packaging Windows desktop app with PyInstaller ..." -ForegroundColor Cyan
+$env:COMPANION_ONEFILE = if ($OneFile) { "1" } else { "0" }
+Push-Location $RepoRoot
+try {
+    & $PyInstaller --noconfirm --clean $SpecPath
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} finally {
+    Pop-Location
+    Remove-Item Env:\COMPANION_ONEFILE -ErrorAction SilentlyContinue
+    if ($BackupDir -and (Test-Path -LiteralPath $BackupDir)) {
+        if (-not (Test-Path -LiteralPath $DistDir)) {
+            New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
+        }
+        foreach ($name in $BackedUpNames) {
+            $src = Join-Path $BackupDir $name
+            $dst = Join-Path $DistDir $name
+            if (Test-Path -LiteralPath $src) {
+                if (Test-Path -LiteralPath $dst) {
+                    Remove-Item -LiteralPath $dst -Recurse -Force
+                }
+                Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+            }
+        }
+        Remove-Item -LiteralPath $BackupDir -Recurse -Force
+        Write-Host "Restored user data ($($BackedUpNames -join ', ')) -> $DistDir" -ForegroundColor Green
+    }
+}
+
+$ExePath = if ($OneFile) {
+    Join-Path $RepoRoot "dist\CompanionCore.exe"
+} else {
+    Join-Path $RepoRoot "dist\CompanionCore\CompanionCore.exe"
+}
+
+Write-Host "[3/3] Built executable: $ExePath" -ForegroundColor Green
+
+if ($SmokeTest) {
+    Write-Host "Running detached .exe smoke test ..." -ForegroundColor Cyan
+    $proc = Start-Process -FilePath $ExePath -ArgumentList "--smoke-test" -Wait -PassThru -NoNewWindow
+    if ($proc.ExitCode -ne 0) {
+        Write-Error "Executable smoke test failed with exit code $($proc.ExitCode)."
+    }
+    Write-Host "Smoke test PASSED (exit code 0)." -ForegroundColor Green
+}

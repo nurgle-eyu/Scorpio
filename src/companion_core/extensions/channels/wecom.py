@@ -53,7 +53,7 @@ class WeComWebhookAdapter(ChannelAdapter):
     def verify_incoming(self, headers: Mapping[str, str], raw_body: bytes) -> bool:
         callback_token = resolve_env_secret(self.config.callback_token_env)
         if not callback_token:
-            return True
+            return False
         provided = (get_header_ci(headers, "x-wecom-signature") or "").strip().lower()
         timestamp = (get_header_ci(headers, "x-wecom-timestamp") or "").strip()
         nonce = (get_header_ci(headers, "x-wecom-nonce") or "").strip()
@@ -156,6 +156,8 @@ class WeComWebhookAdapter(ChannelAdapter):
         client = self._client()
         results: list[ChannelDeliveryResult] = []
         for item in formatted:
+            if not self.enabled:
+                break
             try:
                 resp = await client.post(url, json=item.payload)
                 resp.raise_for_status()

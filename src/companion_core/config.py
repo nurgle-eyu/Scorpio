@@ -32,12 +32,22 @@ class ModelSlotConfig(EnvironmentCredential):
     ] = "mock"
     base_url: str = ""
     model: str = "mock-model"
+    api_key_base_url: str | None = None
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
-    max_tokens: int = Field(default=1024, ge=64, le=32768)
+    max_tokens: int | None = Field(default=8192, ge=64, le=65536)
+    disable_thinking: bool = False
     timeout_sec: float = Field(default=60.0, gt=0.0)
     input_price_per_1m: float | None = Field(default=None, ge=0.0)
     cached_input_price_per_1m: float | None = Field(default=None, ge=0.0)
     output_price_per_1m: float | None = Field(default=None, ge=0.0)
+
+    def resolve_api_key(self) -> str | None:
+        if self.api_key_base_url is not None and (
+            self.provider != "openai_compatible"
+            or self.base_url.rstrip("/") != self.api_key_base_url
+        ):
+            return None
+        return super().resolve_api_key()
 
 
 class EmbeddingSlotConfig(EnvironmentCredential):

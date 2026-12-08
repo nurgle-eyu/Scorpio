@@ -2,16 +2,51 @@
 
 from __future__ import annotations
 
+import socket
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
+from examples.mcp_servers import web_search_server
 
 from companion_core.config import MCPConfig, MCPServerConfig
 from companion_core.core.types import InteractionMode, ToolCallRequest
 from companion_core.mcp.bridge import StandardMCPBridge, enforce_tool_truthfulness
 
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / "examples" / "mcp_servers"
+
+
+def test_live_fetch_uses_only_verified_address_and_original_tls_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def resolve(host: str, port: int, *, type: int) -> list[tuple]:
+        assert (host, port, type) == ("example.org", 8443, socket.SOCK_STREAM)
+        return [(socket.AF_INET, type, 0, "", ("8.8.8.8", port))]
+
+    def fetch(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "8.8.8.8"
+        assert request.headers["host"] == "example.org:8443"
+        assert request.extensions["sni_hostname"] == "example.org"
+        return httpx.Response(200, text="<p>public content</p>")
+
+    real_client = httpx.Client
+
+    def local_client(**kwargs: object) -> httpx.Client:
+        assert kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+        return real_client(transport=httpx.MockTransport(fetch), **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(web_search_server.httpx, "Client", local_client)
+    assert web_search_server._live_fetch_summary("https://example.org:8443", 30) == "public content"
+
+    def unavailable(*args: object, **kwargs: object) -> list[tuple]:
+        raise socket.gaierror
+
+    monkeypatch.setattr(socket, "getaddrinfo", unavailable)
+    with pytest.raises(ValueError, match="Could not resolve"):
+        web_search_server._live_fetch_summary("https://example.org:8443", 30)
 
 
 @pytest.mark.asyncio

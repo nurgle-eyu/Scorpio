@@ -66,11 +66,18 @@ class TurnCoalescer:
             return
         if batch.timer_handle is not None:
             batch.timer_handle.cancel()
-        turn = self._build_turn(key, batch.messages)
+        pending = [
+            (message, future)
+            for message, future in zip(batch.messages, batch.futures, strict=True)
+            if not future.done()
+        ]
+        if not pending:
+            return
+        turn = self._build_turn(key, [message for message, _ in pending])
         # Resolve the last waiter with the CoalescedTurn, and earlier absorbed waiters with None.
-        for idx, fut in enumerate(batch.futures):
-            if not fut.done():
-                fut.set_result(turn if idx == len(batch.futures) - 1 else None)
+        for _, future in pending[:-1]:
+            future.set_result(None)
+        pending[-1][1].set_result(turn)
 
     async def submit(self, message: IncomingMessage) -> CoalescedTurn | None:
         """Submit an incoming message.

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -22,10 +24,13 @@ from companion_core.server.runtime import CompanionServerRuntime
 
 
 def resolve_web_dir(custom_web_dir: Path | None = None) -> Path | None:
-    """Locate the static single-page Web Debug Console directory (zero Node runtime required)."""
+    """Locate the static single-page Web UI directory (zero Node runtime required)."""
     candidates: list[Path] = []
     if custom_web_dir is not None:
         candidates.append(Path(custom_web_dir))
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "web")
     candidates.extend(
         [
             Path(__file__).resolve().parents[3] / "web",
@@ -46,6 +51,9 @@ def create_app(
     clock: VirtualClock | None = None,
     principals: Sequence[AuthPrincipal] = (),
     web_dir: Path | None = None,
+    config_path: Path | None = None,
+    env_file: Path | None = None,
+    model_test_client: httpx.AsyncClient | None = None,
 ) -> FastAPI:
     """Create a configured, fail-closed FastAPI application for Companion Core."""
     cfg = config or AppConfig()
@@ -61,8 +69,11 @@ def create_app(
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        yield
-        await runtime.shutdown()
+        runtime.start_maintenance()
+        try:
+            yield
+        finally:
+            await runtime.shutdown()
 
     app = FastAPI(
         title="Companion Core Server",
@@ -72,6 +83,9 @@ def create_app(
     app.state.config = cfg
     app.state.runtime = runtime
     app.state.auth_registry = registry
+    app.state.config_path = Path(config_path) if config_path is not None else Path("config.yaml")
+    app.state.env_file = Path(env_file) if env_file is not None else Path(".env")
+    app.state.model_test_client = model_test_client
 
     app.add_middleware(
         CORSMiddleware,

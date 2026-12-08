@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from companion_core.core.types import IncomingMessage, InteractionMode, OutputBubble
 from companion_core.extensions.config import ExtensionDisabledError
@@ -134,6 +134,13 @@ class InboundChannelEvent(BaseModel):
     received_at: datetime | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @model_validator(mode="after")
+    def isolate_creative_mode(self) -> InboundChannelEvent:
+        if self.mode != InteractionMode.CHAT and self.workspace_id is None:
+            digest = hashlib.sha256(self.session_id.encode("utf-8")).hexdigest()[:24]
+            self.workspace_id = f"{self.mode.value}_{digest}"
+        return self
+
 
 class OutboundChannelMessage(BaseModel):
     """Formatted platform-specific outbound bubble message."""
@@ -195,7 +202,7 @@ class ChannelAdapter(ABC):
 
     @abstractmethod
     def verify_incoming(self, headers: Mapping[str, str], raw_body: bytes) -> bool:
-        """Verify inbound request authenticity (Fail-Closed when secret is configured)."""
+        """Verify inbound request authenticity and reject missing verifier credentials."""
 
     @abstractmethod
     def parse_incoming(self, payload: dict[str, Any]) -> InboundChannelEvent | None:
@@ -316,11 +323,26 @@ class ChannelDispatcher:
             )
 
         turn_id, bubbles = await self._run_turn(event)
+        if not adapter.enabled:
+            return ChannelDispatchReport(
+                channel=channel_name,
+                accepted=True,
+                reason="channel_disabled_during_turn",
+                turn_id=turn_id,
+            )
         deliveries = await adapter.send_outbound(event, bubbles)
+        if not adapter.enabled:
+            reason = "channel_disabled_during_delivery"
+        elif not deliveries:
+            reason = "no_reply"
+        elif all(item.delivered for item in deliveries):
+            reason = "delivered"
+        else:
+            reason = "delivery_failed"
         return ChannelDispatchReport(
             channel=channel_name,
             accepted=True,
-            reason="delivered",
+            reason=reason,
             turn_id=turn_id,
             inbound=event,
             deliveries=deliveries,

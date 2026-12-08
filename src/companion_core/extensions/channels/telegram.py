@@ -49,7 +49,7 @@ class TelegramAdapter(ChannelAdapter):
     def verify_incoming(self, headers: Mapping[str, str], raw_body: bytes) -> bool:
         secret = resolve_env_secret(self.config.webhook_secret_env)
         if not secret:
-            return True
+            return False
         provided = (get_header_ci(headers, "x-telegram-bot-api-secret-token") or "").strip()
         if not provided:
             return False
@@ -179,6 +179,8 @@ class TelegramAdapter(ChannelAdapter):
         client = self._client()
         results: list[ChannelDeliveryResult] = []
         for item in formatted:
+            if not self.enabled:
+                break
             try:
                 resp = await client.post(url, json=item.payload)
                 resp.raise_for_status()

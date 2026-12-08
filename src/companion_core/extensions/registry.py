@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from typing import Any, Literal
+from weakref import WeakSet, ref
 
 from pydantic import BaseModel
 
@@ -13,7 +14,7 @@ from companion_core.core.clock import VirtualClock
 from companion_core.core.pipeline import CompanionPipeline
 from companion_core.core.protocols import MemoryBackend, ModelRouter
 from companion_core.core.state_manager import LocalStateManager
-from companion_core.extensions.channels.base import ChannelDispatcher
+from companion_core.extensions.channels.base import ChannelAdapter, ChannelDispatcher
 from companion_core.extensions.channels.discord import DiscordAdapter
 from companion_core.extensions.channels.onebot import OneBotV11Adapter
 from companion_core.extensions.channels.telegram import TelegramAdapter
@@ -29,6 +30,13 @@ from companion_core.extensions.multimodal import MultimodalBridgeMiddleware
 from companion_core.extensions.proactive import ProactiveDispatchCallback, ProactiveTriggerScheduler
 from companion_core.memory.bundle import SoulBundleManager
 from companion_core.memory.engine import LocalMemoryEngine
+
+_CHANNEL_ADAPTERS: dict[str, type[ChannelAdapter]] = {
+    "onebot": OneBotV11Adapter,
+    "telegram": TelegramAdapter,
+    "discord": DiscordAdapter,
+    "wecom": WeComWebhookAdapter,
+}
 
 
 class PluginDescriptor(BaseModel):
@@ -49,6 +57,10 @@ class ExtensionRegistry:
     def __init__(self, config: ExtensionsConfig | None = None) -> None:
         self.config = config or ExtensionsConfig()
         self._multimodal_middleware: MultimodalBridgeMiddleware | None = None
+        self._dispatchers: WeakSet[ChannelDispatcher] = WeakSet()
+        self._memory_backends: WeakSet[Mem0BackendAdapter | LettaBackendAdapter] = WeakSet()
+        self._schedulers: WeakSet[ProactiveTriggerScheduler] = WeakSet()
+        self._mcp_configs: list[tuple[str, ref[MCPServerConfig]]] = []
 
     def is_enabled(self, plugin_name: str) -> bool:
         """Return effective enabled state for an individual plugin."""
@@ -78,9 +90,6 @@ class ExtensionRegistry:
 
     def set_plugin_enabled(self, plugin_name: str, enabled: bool) -> None:
         """Hot-toggle an individual plugin (auto-enables master switch when turning one on)."""
-        if enabled:
-            self.config.enabled = True
-
         if plugin_name == "channel.onebot":
             self.config.channels.onebot.enabled = enabled
         elif plugin_name == "channel.telegram":
@@ -116,8 +125,26 @@ class ExtensionRegistry:
         else:
             raise KeyError(f"Unknown Phase 4 plugin: {plugin_name!r}")
 
+        if enabled:
+            self.config.enabled = True
+        self._sync_live_plugins()
+
+    def _sync_live_plugins(self) -> None:
         if self._multimodal_middleware is not None:
             self._multimodal_middleware.sync_config(self.config.multimodal)
+        for dispatcher in self._dispatchers:
+            self._sync_channel_dispatcher(dispatcher)
+        for backend in self._memory_backends:
+            backend.enabled = self.is_enabled(f"memory.{backend.adapter_name}")
+        for scheduler in self._schedulers:
+            scheduler.set_enabled(self.is_enabled("proactive.scheduler"))
+        active_configs: list[tuple[str, ref[MCPServerConfig]]] = []
+        for name, config_ref in self._mcp_configs:
+            config = config_ref()
+            if config is not None:
+                config.enabled = self.is_enabled(name)
+                active_configs.append((name, config_ref))
+        self._mcp_configs = active_configs
 
     def disable_all(self) -> None:
         """Disable master extension switch and every individual plugin cleanly."""
@@ -207,15 +234,18 @@ class ExtensionRegistry:
     def build_channel_dispatcher(self, *, runtime: Any | None = None) -> ChannelDispatcher:
         """Instantiate a ChannelDispatcher containing ONLY enabled IM adapters."""
         dispatcher = ChannelDispatcher(runtime=runtime)
-        if self.is_enabled("channel.onebot"):
-            dispatcher.register(OneBotV11Adapter(self.config.channels.onebot))
-        if self.is_enabled("channel.telegram"):
-            dispatcher.register(TelegramAdapter(self.config.channels.telegram))
-        if self.is_enabled("channel.discord"):
-            dispatcher.register(DiscordAdapter(self.config.channels.discord))
-        if self.is_enabled("channel.wecom"):
-            dispatcher.register(WeComWebhookAdapter(self.config.channels.wecom))
+        self._sync_channel_dispatcher(dispatcher)
+        self._dispatchers.add(dispatcher)
         return dispatcher
+
+    def _sync_channel_dispatcher(self, dispatcher: ChannelDispatcher) -> None:
+        for name, adapter_type in _CHANNEL_ADAPTERS.items():
+            enabled = self.is_enabled(f"channel.{name}")
+            adapter = dispatcher.get(name)
+            if adapter is not None:
+                adapter.enabled = enabled
+            elif enabled:
+                dispatcher.register(adapter_type(getattr(self.config.channels, name)))
 
     def build_memory_backend(
         self,
@@ -228,8 +258,9 @@ class ExtensionRegistry:
         letta_transport: LettaTransport | None = None,
     ) -> MemoryBackend:
         """Return configured external MemoryBackend if enabled, else v0.1 LocalMemoryEngine."""
+        backend: Mem0BackendAdapter | LettaBackendAdapter
         if self.is_enabled("memory.mem0"):
-            return Mem0BackendAdapter(
+            backend = Mem0BackendAdapter(
                 bundle_manager,
                 config=self.config.external_memory,
                 transport=mem0_transport,
@@ -238,8 +269,8 @@ class ExtensionRegistry:
                 anti_junk_config=app_config.anti_junk,
                 clock=clock,
             )
-        if self.is_enabled("memory.letta"):
-            return LettaBackendAdapter(
+        elif self.is_enabled("memory.letta"):
+            backend = LettaBackendAdapter(
                 bundle_manager,
                 config=self.config.external_memory,
                 transport=letta_transport,
@@ -248,12 +279,15 @@ class ExtensionRegistry:
                 anti_junk_config=app_config.anti_junk,
                 clock=clock,
             )
-        return LocalMemoryEngine(
-            app_config,
-            bundle_manager=bundle_manager,
-            clock=clock,
-            model_router=model_router,
-        )
+        else:
+            return LocalMemoryEngine(
+                app_config,
+                bundle_manager=bundle_manager,
+                clock=clock,
+                model_router=model_router,
+            )
+        self._memory_backends.add(backend)
+        return backend
 
     def build_proactive_scheduler(
         self,
@@ -267,13 +301,15 @@ class ExtensionRegistry:
         eff_cfg = self.config.proactive.model_copy(
             update={"enabled": self.is_enabled("proactive.scheduler")}
         )
-        return ProactiveTriggerScheduler(
+        scheduler = ProactiveTriggerScheduler(
             eff_cfg,
             bundle_manager=bundle_manager,
             state_manager=state_manager,
             clock=clock,
             dispatch_cb=dispatch_cb,
         )
+        self._schedulers.add(scheduler)
+        return scheduler
 
     def build_mcp_server_configs(
         self,
@@ -331,4 +367,7 @@ class ExtensionRegistry:
                 )
             )
 
+        for config in configs:
+            name = config.name.removeprefix("example_")
+            self._mcp_configs.append((f"mcp.{name}", ref(config)))
         return configs

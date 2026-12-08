@@ -33,6 +33,10 @@ from companion_core.memory.lifecycle import normalize_relative_dates
 from companion_core.memory.sqlite_store import SQLiteMemoryStore
 from companion_core.memory.tokenizer import ChineseTokenizer
 
+_DREAM_START = "<!-- companion-core:external-memory:start -->"
+_DREAM_END = "<!-- companion-core:external-memory:end -->"
+_LEGACY_DREAM_HEADER = "# MEMORY — 长期记忆薄索引（外部记忆适配器同步）"
+
 
 def _scoped_user_key(companion_id: str, scope: str) -> str:
     """Create an unambiguous G2 isolation key partitioning companion & scope."""
@@ -457,8 +461,9 @@ class _BaseExternalMemoryAdapter(ABC):
 
     async def load_hot(self, companion_id: str, scope: str = "character") -> HotMemorySnapshot:
         """Load disk-backed compression-immune hot memory snapshot (preserves G2 isolation)."""
-        self._require_enabled()
-        return await asyncio.to_thread(self.bundle.load_hot_snapshot, companion_id, scope)
+        async with self._get_lock(companion_id):
+            self._require_enabled()
+            return await asyncio.to_thread(self.bundle.load_hot_snapshot, companion_id, scope)
 
     def should_pre_compaction_flush(self, total_tokens: int) -> bool:
         if not self.enabled or not self.memory_config.pre_compaction_flush:
@@ -507,6 +512,30 @@ class _BaseExternalMemoryAdapter(ABC):
             self.bundle.read_archive_records, companion_id, "external_retractions"
         )
         return {str(r.get("memory_id") or "") for r in records if r.get("memory_id")}
+
+    async def _read_memory_archive(
+        self, companion_id: str
+    ) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, set[str]]]:
+        records = await asyncio.to_thread(
+            self.bundle.read_archive_records, companion_id, "external_memories"
+        )
+        mappings = await asyncio.to_thread(
+            self.bundle.read_archive_records, companion_id, "external_memory_mappings"
+        )
+        canonical_ids: dict[str, str] = {}
+        remote_ids: dict[str, set[str]] = {}
+        for record in records:
+            memory_id = str(record["id"])
+            canonical_ids[memory_id] = memory_id
+            canonical_ids[str(record.get("local_memory_id") or memory_id)] = memory_id
+            remote_ids[memory_id] = {memory_id}
+        for mapping in mappings:
+            memory_id = str(mapping["memory_id"])
+            remote_id = str(mapping["remote_id"])
+            if memory_id in remote_ids:
+                canonical_ids[remote_id] = memory_id
+                remote_ids[memory_id].add(remote_id)
+        return records, canonical_ids, remote_ids
 
     async def _record_retraction(
         self, companion_id: str, memory_id: str, reason: str
@@ -587,24 +616,33 @@ class _BaseExternalMemoryAdapter(ABC):
         hop_depth: int = 1,
     ) -> list[RecalledMemory]:
         self._require_enabled()
-        retracted_ids = await self._get_retracted_ids(companion_id)
         raw_hits = await self._search_remote_memories(
             companion_id=companion_id,
             scope=scope,
             query=query,
             top_k=max(top_k * 2, top_k),
         )
+        _, canonical_ids, _ = await self._read_memory_archive(companion_id)
+        retracted_ids = {
+            canonical_ids.get(memory_id, memory_id)
+            for memory_id in await self._get_retracted_ids(companion_id)
+        }
+        self._require_enabled()
         recalled: list[RecalledMemory] = []
+        seen: set[str] = set()
         now_iso = self.clock.now_iso(companion_id)
         for rank, hit in enumerate(raw_hits, start=1):
             meta = hit.get("metadata") if isinstance(hit.get("metadata"), dict) else {}
             hit_cid = str(meta.get("companion_id") or companion_id)
             hit_scope = str(meta.get("scope") or scope)
-            mem_id = str(hit.get("id") or meta.get("local_memory_id") or "")
+            remote_id = str(hit.get("id") or "")
+            local_id = str(meta.get("local_memory_id") or "")
+            mem_id = canonical_ids.get(local_id) or canonical_ids.get(remote_id)
+            mem_id = mem_id or remote_id or local_id
             # Enforce G2 scope isolation and G3 zero-resurrection even if remote lags
             if hit_cid != companion_id or hit_scope != scope:
                 continue
-            if not mem_id or mem_id in retracted_ids:
+            if not mem_id or mem_id in retracted_ids or local_id in retracted_ids or mem_id in seen:
                 continue
             text = str(hit.get("memory") or hit.get("text") or "").strip()
             if not text:
@@ -628,6 +666,7 @@ class _BaseExternalMemoryAdapter(ABC):
                     vec_rank=rank,
                 )
             )
+            seen.add(mem_id)
             if len(recalled) >= top_k:
                 break
         return recalled
@@ -637,6 +676,7 @@ class _BaseExternalMemoryAdapter(ABC):
     ) -> CommitReceipt:
         self._require_enabled()
         async with self._get_lock(companion_id):
+            self._require_enabled()
             await self._archive_raw_turn(companion_id, record)
             if not record.skip_anti_junk and not record.candidates:
                 decision = self.anti_junk.evaluate_turn(record.user_content)
@@ -652,17 +692,6 @@ class _BaseExternalMemoryAdapter(ABC):
             superseded_ids: list[str] = []
 
             for cand in record.candidates:
-                if cand.supersedes_memory_id:
-                    await self._record_retraction(
-                        companion_id, cand.supersedes_memory_id, "superseded_by_new_candidate"
-                    )
-                    await self._delete_remote_memory(
-                        companion_id=companion_id,
-                        memory_id=cand.supersedes_memory_id,
-                        scope=record.scope,
-                    )
-                    superseded_ids.append(cand.supersedes_memory_id)
-
                 mem_id = f"{self.adapter_name}_{uuid.uuid4().hex[:12]}"
                 meta = {
                     "local_memory_id": mem_id,
@@ -690,6 +719,7 @@ class _BaseExternalMemoryAdapter(ABC):
                     "external_memories",
                     {
                         "id": remote_id,
+                        "local_memory_id": mem_id,
                         "scope": record.scope,
                         "category": cand.category,
                         "content": cand.content,
@@ -698,6 +728,17 @@ class _BaseExternalMemoryAdapter(ABC):
                         "event_time": cand.event_time,
                     },
                 )
+                if (
+                    cand.supersedes_memory_id
+                    and cand.supersedes_memory_id != remote_id
+                    and await self._retract_memory(
+                        companion_id,
+                        cand.supersedes_memory_id,
+                        "superseded_by_new_candidate",
+                        expected_scope=record.scope,
+                    )
+                ):
+                    superseded_ids.append(cand.supersedes_memory_id)
 
             return CommitReceipt(
                 turn_id=record.turn_id,
@@ -710,22 +751,37 @@ class _BaseExternalMemoryAdapter(ABC):
     async def retract(self, companion_id: str, memory_id: str, reason: str) -> bool:
         self._require_enabled()
         async with self._get_lock(companion_id):
-            await self._record_retraction(companion_id, memory_id, reason)
-            target_scope: str | None = None
-            archived = await asyncio.to_thread(
-                self.bundle.read_archive_records, companion_id, "external_memories"
-            )
-            for rec in reversed(archived):
-                if str(rec.get("id") or "") == memory_id:
-                    target_scope = str(rec.get("scope") or "character")
-                    break
+            self._require_enabled()
+            await self._retract_memory(companion_id, memory_id, reason)
+        return True
+
+    async def _retract_memory(
+        self,
+        companion_id: str,
+        memory_id: str,
+        reason: str,
+        *,
+        expected_scope: str | None = None,
+    ) -> bool:
+        records, canonical_ids, remote_ids = await self._read_memory_archive(companion_id)
+        memory_id = canonical_ids.get(memory_id, memory_id)
+        target_scope = next(
+            (str(record["scope"]) for record in reversed(records) if record["id"] == memory_id),
+            None,
+        )
+        if expected_scope is not None and target_scope != expected_scope:
+            return False
+        await self._record_retraction(companion_id, memory_id, reason)
+        existing = await asyncio.to_thread(self.bundle.read_memory_md, companion_id)
+        if _DREAM_START in existing or existing.startswith(_LEGACY_DREAM_HEADER):
+            await self._update_dream_memory(companion_id, existing)
+        for remote_id in sorted(remote_ids.get(memory_id, ())):
             await self._delete_remote_memory(
                 companion_id=companion_id,
-                memory_id=memory_id,
+                memory_id=remote_id,
                 scope=target_scope,
             )
-            # Local Append-Only external_retractions guarantees G3 even if remote ID was missing
-            return True
+        return True
 
     async def pre_compaction_flush(
         self, companion_id: str, messages: list[RawMessage]
@@ -759,26 +815,44 @@ class _BaseExternalMemoryAdapter(ABC):
         )
 
     async def run_auto_dream(self, companion_id: str, trigger: str) -> DreamReport:
-        self._require_enabled()
-        run_id = f"dream_{uuid.uuid4().hex[:10]}"
-        retracted = await self._get_retracted_ids(companion_id)
-        archived = await asyncio.to_thread(
-            self.bundle.read_archive_records, companion_id, "external_memories"
+        async with self._get_lock(companion_id):
+            self._require_enabled()
+            existing = await asyncio.to_thread(self.bundle.read_memory_md, companion_id)
+            final_lines, normalized_count = await self._update_dream_memory(companion_id, existing)
+        return DreamReport(
+            run_id=f"dream_{uuid.uuid4().hex[:10]}",
+            trigger=trigger,
+            normalized_dates_count=normalized_count,
+            memory_md_lines=final_lines,
+            status="ok",
         )
+
+    async def _update_dream_memory(self, companion_id: str, existing: str) -> tuple[int, int]:
+        archived, canonical_ids, _ = await self._read_memory_archive(companion_id)
+        retracted = {
+            canonical_ids.get(memory_id, memory_id)
+            for memory_id in await self._get_retracted_ids(companion_id)
+        }
+        original = existing.rstrip()
+        before, start, after = existing.partition(_DREAM_START + "\n")
+        if start and (_DREAM_END + "\n") in after:
+            _, _, remainder = after.partition(_DREAM_END + "\n")
+            existing = before.rstrip() + ("\n\n" + remainder.lstrip() if remainder.strip() else "")
+        elif existing.startswith(_LEGACY_DREAM_HEADER + "\n\n<!-- last_dream_trigger="):
+            # The old renderer owned the initial heading, metadata comment and contiguous list.
+            _, _, legacy = existing.partition("-->\n\n")
+            _, _, rest = legacy.partition("\n\n")
+            existing = f"{_LEGACY_DREAM_HEADER}\n\n{rest}"
+
         now_dt: datetime = self.clock.now(companion_id)
         seen: set[str] = set()
         normalized_count = 0
-        lines = [
-            "# MEMORY — 长期记忆薄索引（外部记忆适配器同步）",
-            "",
-            f"<!-- last_dream_trigger={trigger}; backend={self.adapter_name} -->",
-            "",
-        ]
+        lines: list[str] = []
         for rec in archived:
             mid = str(rec.get("id") or "")
             if not mid or mid in retracted or rec.get("scope") != "character":
                 continue
-            raw_content = str(rec.get("content") or "").strip()
+            raw_content = " ".join(str(rec.get("content") or "").split())
             if not raw_content:
                 continue
             norm_text, changed = normalize_relative_dates(raw_content, now_dt)
@@ -790,52 +864,58 @@ class _BaseExternalMemoryAdapter(ABC):
             seen.add(dedup_key)
             lines.append(f"- [{rec.get('category', 'fact')}] {norm_text}")
 
-        await asyncio.to_thread(self.bundle.write_memory_md, companion_id, "\n".join(lines))
-        final_lines = len(
-            (await asyncio.to_thread(self.bundle.read_memory_md, companion_id)).splitlines()
-        )
-        return DreamReport(
-            run_id=run_id,
-            trigger=trigger,
-            normalized_dates_count=normalized_count,
-            memory_md_lines=final_lines,
-            status="ok",
-        )
+        content = existing.rstrip()
+        available = self.bundle.memory_md_max_lines - len(content.splitlines()) - 3
+        if lines and available > 0:
+            block = "\n".join([_DREAM_START, *lines[:available], _DREAM_END])
+            content = f"{content}\n\n{block}" if content else block
+        if content != original:
+            await asyncio.to_thread(self.bundle.write_memory_md, companion_id, content)
+        return len(content.splitlines()), normalized_count
 
     async def rebuild_index(self, companion_id: str) -> RebuildReport:
-        self._require_enabled()
-        run_id = f"rebuild_{uuid.uuid4().hex[:10]}"
-        raw_records = await asyncio.to_thread(
-            self.bundle.read_archive_records, companion_id, "raw_messages"
-        )
-        retracted = await self._get_retracted_ids(companion_id)
-        ext_records = await asyncio.to_thread(
-            self.bundle.read_archive_records, companion_id, "external_memories"
-        )
-        restored = 0
-        for rec in ext_records:
-            mid = str(rec.get("id") or "")
-            if not mid or mid in retracted:
-                continue
-            await self._push_remote_memory(
-                companion_id=companion_id,
-                scope=str(rec.get("scope") or "character"),
-                mem_id=mid,
-                content=str(rec.get("content") or ""),
-                metadata={
-                    "local_memory_id": mid,
-                    "companion_id": companion_id,
-                    "scope": str(rec.get("scope") or "character"),
-                    "category": str(rec.get("category") or "fact"),
-                    "persona_note": rec.get("persona_note"),
-                    "recorded_at": str(rec.get("recorded_at") or self.clock.now_iso(companion_id)),
-                    "event_time": rec.get("event_time"),
-                },
+        async with self._get_lock(companion_id):
+            self._require_enabled()
+            raw_records = await asyncio.to_thread(
+                self.bundle.read_archive_records, companion_id, "raw_messages"
             )
-            restored += 1
+            ext_records, canonical_ids, remote_ids = await self._read_memory_archive(companion_id)
+            retracted = {
+                canonical_ids.get(memory_id, memory_id)
+                for memory_id in await self._get_retracted_ids(companion_id)
+            }
+            restored = 0
+            for rec in ext_records:
+                memory_id = str(rec["id"])
+                if memory_id in retracted:
+                    continue
+                local_id = str(rec.get("local_memory_id") or memory_id)
+                scope = str(rec["scope"])
+                remote_id = await self._push_remote_memory(
+                    companion_id=companion_id,
+                    scope=scope,
+                    mem_id=local_id,
+                    content=str(rec["content"]),
+                    metadata={
+                        "companion_id": companion_id,
+                        "scope": scope,
+                        "category": rec["category"],
+                        "persona_note": rec.get("persona_note"),
+                        "recorded_at": rec["recorded_at"],
+                        "event_time": rec.get("event_time"),
+                    },
+                )
+                if remote_id not in remote_ids[memory_id]:
+                    await asyncio.to_thread(
+                        self.bundle.append_archive_record,
+                        companion_id,
+                        "external_memory_mappings",
+                        {"memory_id": memory_id, "remote_id": remote_id},
+                    )
+                restored += 1
 
         return RebuildReport(
-            run_id=run_id,
+            run_id=f"rebuild_{uuid.uuid4().hex[:10]}",
             raw_messages_restored=len(raw_records),
             memory_items_restored=restored,
             vec_enabled=True,
@@ -885,6 +965,7 @@ class Mem0BackendAdapter(_BaseExternalMemoryAdapter):
         content: str,
         metadata: dict[str, Any],
     ) -> str:
+        self._require_enabled()
         created = await self.transport.add_memories(
             user_id=_scoped_user_key(companion_id, scope),
             messages=[{"role": "user", "content": content}],
@@ -902,6 +983,7 @@ class Mem0BackendAdapter(_BaseExternalMemoryAdapter):
         query: str,
         top_k: int,
     ) -> list[dict[str, Any]]:
+        self._require_enabled()
         return await self.transport.search_memories(
             user_id=_scoped_user_key(companion_id, scope),
             query=query,
@@ -915,6 +997,7 @@ class Mem0BackendAdapter(_BaseExternalMemoryAdapter):
         memory_id: str,
         scope: str | None = None,
     ) -> bool:
+        self._require_enabled()
         return await self.transport.delete_memory(memory_id)
 
     async def close(self) -> None:
@@ -965,6 +1048,7 @@ class LettaBackendAdapter(_BaseExternalMemoryAdapter):
         content: str,
         metadata: dict[str, Any],
     ) -> str:
+        self._require_enabled()
         agent_id = self._agent_id(companion_id, scope)
         created = await self.transport.insert_archival_memory(
             agent_id=agent_id,
@@ -983,6 +1067,7 @@ class LettaBackendAdapter(_BaseExternalMemoryAdapter):
         query: str,
         top_k: int,
     ) -> list[dict[str, Any]]:
+        self._require_enabled()
         agent_id = self._agent_id(companion_id, scope)
         return await self.transport.search_archival_memory(
             agent_id=agent_id,
@@ -997,6 +1082,7 @@ class LettaBackendAdapter(_BaseExternalMemoryAdapter):
         memory_id: str,
         scope: str | None = None,
     ) -> bool:
+        self._require_enabled()
         target_scope = scope or "character"
         return await self.transport.delete_archival_memory(
             agent_id=self._agent_id(companion_id, target_scope),
@@ -1020,6 +1106,7 @@ class LettaBackendAdapter(_BaseExternalMemoryAdapter):
         )
         results: list[dict[str, Any]] = []
         for label, value in blocks:
+            self._require_enabled()
             results.append(
                 await self.transport.upsert_core_memory_block(
                     agent_id=agent_id,

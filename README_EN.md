@@ -48,7 +48,7 @@ Prerequisites: **Python 3.11+** and [`uv`](https://docs.astral.sh/uv/) (no Docke
 # 1. Clone and install
 git clone https://github.com/<your-org>/companion-core.git
 cd companion-core
-uv sync
+uv sync --locked --no-dev
 
 # 2. Copy config and environment template
 cp config.example.yaml config.yaml
@@ -56,15 +56,17 @@ cp .env.example .env
 # Edit .env and set COMPANION_SERVER_TOKEN (plus LLM API keys if switching provider from "mock")
 
 # 3. Initialize from an included open-source companion template
-uv run companion init linwan --from-template daily_companion
+uv run --no-sync companion init linwan --from-template daily_companion
 # Or try the writing co-creation partner:
-# uv run companion init shenyan --from-template novel_partner
+# uv run --no-sync companion init shenyan --from-template novel_partner
 
 # 4. Start the server + built-in static Web Debug Console (loopback 127.0.0.1:8000 by default)
-uv run companion serve --config config.yaml
+uv run --no-sync companion serve --config config.yaml
 ```
 
 Open **`http://127.0.0.1:8000/`**, enter `COMPANION_SERVER_TOKEN` in the top-right bar, and click **Connect**.
+
+If downloads from PyPI are slow or restricted, use the [PyPI mirror instructions](./docs/quickstart.md#使用-pypi-镜像).
 
 ---
 

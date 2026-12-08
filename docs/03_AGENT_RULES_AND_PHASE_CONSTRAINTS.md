@@ -60,11 +60,11 @@
   4. 角色与去 AI 味候选实现：纯设定 vs 精简 `SOUL.md` + `voice_anchors.md` vs Skill 挂载。
   5. 完整 `companion eval` CLI：12 场景诊断集（36 检查点）、AI 味黑名单检测器、4 类画像的 50~100 轮 `User Simulator`、匿名盲评包导出器。
 - **阶段边界禁令**：禁止伪造真实模型评测数据；禁止跳过对照直接拍脑袋定型。
-- **真实 API Key 缺失熔断规则**：
-  - 先用 Mock 完成全部 Phase 1 代码与 `eval` 管道单元测试（确保 100% 可跑）。
-  - 检查环境变量/`.env` 是否存在可用真实模型凭据：
-    - **存在**：运行诊断集 + 选型对照 + 50 轮闭环实验，生成 `docs/reports/phase1_selection_report.md`，按量化指标更新 `config.example.yaml` 推荐默认值，并导出匿名盲评包后自动交接 Phase 2。
-    - **不存在**：将 `docs/PHASE_STATE.json` 置为 `waiting_for_user`（原因 `missing_api_keys_for_phase1_eval`），列出所需环境变量名并暂停汇报用户，**禁止跳过实验强行进入 Phase 2**。
+- **真实评测与费用边界**：先用 Mock 跑通全部 eval 流程。真实实验仅使用合成场景、独立的新建伴侣目录与全局目录；产物置于 `eval/runs/`，只提交已脱敏汇总。开始前核对目标服务商、模型及计价。凭据仅读环境变量或本地 .env。
+  - 显式配置 `COMPANION_REAL_EVAL=1` 和本次整套对照实验的美元上限 `COMPANION_REAL_EVAL_MAX_USD`。每次新实验只构造一个 `RealEvalBudget`，所有付费槽位、模拟器、后台整理和重试统一走其 `dispatch`。按完整输入、最大输出及服务商价格计算保守上界，关闭 SDK 隐式重试；价格未知即停止。恢复中断实验须扣除先前预留费用，未知账单按预留上限计入。
+  - 缺少凭据时标记 `waiting_for_user`，原因 `missing_api_keys_for_phase1_eval`；未启用、缺预算或预算不足也暂停真实实验并报告原因。Mock 测试继续离线运行。
+  - 真实对照与 50 轮闭环完成后生成选型报告、更新推荐配置并导出匿名盲评包；验收结果完整后才能交接。
+  - 每组完整对照使用同一运行目录 `eval/runs/<run-id>/`。将此目录传入 `RealEvalBudget`；其中的本地费用账本在发送请求前持久化预留金额，重启后继续使用同一目录。
 
 ---
 
@@ -80,6 +80,8 @@
 - **强制准出核验**：
   - P0 红线门禁 **G1 ~ G6 100% 自动化测试通过**；
   - 使用官方 `openai` Python SDK 连接本地 `/v1/chat/completions` 完成流式与非流式集成测试通过；
+  - 默认仅监听回环；管理、调试和聊天接口验证调用方身份及目标伴侣权限。自动化验证未授权读写、跨角色操作和不受信 Origin 的浏览器 WebSocket 被拒绝，同时保留已授权 SDK 和调试台的正常路径。
+  - 对 PNG/JSON/charx 的输入大小、解压总量、条目数量设置上限，拒绝越界路径与链接。失败导入不得留下部分写入，测试核对目标目录外文件和已有伴侣内容保持完整。
   - 真实 CCv2/CCv3 PNG & JSON 样本导入 + Lorebook 触发测试通过；
   - 本地示例 MCP Server（如时间/模拟音乐播放）完成正常执行、拒绝确认与执行失败兜底三路径测试。
 
@@ -99,6 +101,7 @@
 - **强制准出核验**：
   - 性能基准测试：本地同步路径（不含外网 LLM）P95 <= 80ms；
   - 全量测试套件（`phase0` + `phase1` + `phase2` + `phase3`）100% 通过；
+  - 通过真实调试台入口回归未授权读取 Context X-Ray、编辑记忆、触发 Dream 与跨源连接均被拒绝。
   - 实测启动 `companion serve` 并验证静态 Web 调试台与全部核心 API 可达；
   - 生成 `docs/reports/v0.1_release_checklist.md` 验收报告。
 
@@ -130,7 +133,7 @@
 ```text
 你是 Companion Core 项目的自动化阶段开发 Agent。
 请立即按以下顺序开工：
-1. 读取根目录 `AGENTS.md`、`docs/PHASE_STATE.json` 和 `docs/HANDOFF_LOG.md`，确认当前阶段为 `<NEXT_PHASE>` 并了解上一阶段产出与注意事项。
+1. 读取根目录 `AGENTS.md`、`docs/PHASE_STATE.json` 和 `docs/HANDOFF_LOG.md`，如父对话尚在 handoff_pending，等待其保存回执、核验权限并完成 activate。确认 current_phase 为 `<NEXT_PHASE>` 后再开始业务工作。
 2. 读取 `docs/01_master_architecture_design_V1.1.md`、`docs/02_interfaces_acceptance_and_phases_V1.0.md` 与 `docs/03_AGENT_RULES_AND_PHASE_CONSTRAINTS.md` 中本阶段的交付清单、开发边界和准出标准。
 3. 严格在 `<NEXT_PHASE>` 的范围内完成全部代码实现与自动化测试，确保零越界、零跳过断言。
 4. 全部准出标准验证通过后，激活 `.agents/skills/phase-handoff/SKILL.md`，更新状态与交接日志，执行本地 git commit，并按协议自动开启下一阶段新对话（若当前为 Phase 4 或遇到人工阻断项则停止并汇报）。

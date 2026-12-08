@@ -42,6 +42,13 @@ def export_companion_bundle(
                 if candidate.is_file():
                     zf.write(candidate, arcname=f"{companion_id}/{rel_name}")
 
+            assets_dir = root / "assets"
+            if assets_dir.is_dir():
+                for asset_name in ("avatar.png", "avatar.jpg", "avatar.webp", "avatar.json"):
+                    asset_file = assets_dir / asset_name
+                    if asset_file.is_file() and not asset_file.is_symlink():
+                        zf.write(asset_file, arcname=f"{companion_id}/assets/{asset_name}")
+
             skills_dir = root / "skills"
             if skills_dir.is_dir():
                 for skill_file in sorted(skills_dir.rglob("*")):

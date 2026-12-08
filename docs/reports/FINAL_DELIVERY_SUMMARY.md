@@ -2,24 +2,69 @@
 
 > **项目定位**：GitHub 开源、本地优先（Local-First）、可自托管的情感陪伴与创作 Agent 框架（Companion Cognitive Core / Soul Engine）  
 > **完成日期**：2026-12-06  
-> **阶段终态**：`all_completed`（Phase 0 ~ Phase 4 全阶段准出通过，自动分阶段开发链按规范收口终止）  
+> **阶段状态机记录**：`all_completed`（自动分阶段开发链已终止）。本轮工作区回归与补验结果见 §1.1。\
 > **运行基线**：Python 3.13.13（要求 >= 3.11）+ `uv` + FastAPI + Pydantic v2 + SQLite WAL / FTS5（Jieba 自定义词典）
 
 ---
 
 ## 1. 全量质量门禁与自动化回归核验
 
-在 Phase 4 最终提交前执行的全仓库检查与回归结果如下：
+下表为本轮修复前的 Phase 4 历史记录。
 
 | 核验项 | 执行命令 | 实测结果 | 状态 |
 |---|---|---|---|
 | **代码规范与静态检查** | `uv run ruff check . examples/` | `All checks passed!`（0 错误） | **PASS** |
 | **全量自动化测试套件** | `uv run pytest -v` | **79 passed in 91.16s**（0 失败，0 跳过） | **PASS** |
 | **Phase 0 覆盖** | `tests/phase0/` | **16 passed**（沙箱、SQLite 重建 G6、隔离 G2、撤回 G3、中文 FTS5、Anti-Junk、缓存字节稳定、防抖、8 钩子管线） | **PASS** |
-| **Phase 1 覆盖** | `tests/phase1/` | **26 passed**（异构路由、流式/缓存/费用预算、Flush/Dream、三级退化、R1/R2、AI 味检测、50 轮长程压测、工作流安全） | **PASS** |
+| **Phase 1 覆盖** | `tests/phase1/` | **26 passed**（异构路由、流式/缓存/费用预算、Flush/Dream、三级退化、R1/R2、AI 味检测、50 轮长程压测） | **PASS** |
 | **Phase 2 覆盖** | `tests/phase2/` | **15 passed**（CCv2/CCv3 PNG/JSON/`.charx` 与安全限制、Lorebook、对话创建、关系阻力、多气泡、G1~G6、MCP 三传输、OpenAI SDK & WS 鉴权） | **PASS** |
 | **Phase 3 覆盖** | `tests/phase3/` | **6 passed**（静态 Web 调试台安全/鉴权、100 轮 × 2 画像 P1 回归、本地同步路径 `P95 <= 80ms`、示例模板与 3 分钟开箱启动） | **PASS** |
 | **Phase 4 覆盖** | `tests/phase4/` | **16 passed**（OneBot v11/Telegram/Discord/合规企微、3 个生活 MCP Server、Mem0/Letta 适配器契约、TTS 切句/Live2D/主动触发器、热插拔开关） | **PASS** |
+
+### 1.1 2026-12-06 当前工作区回归与补验
+
+本轮使用基于 `ca6a38a` 的未提交工作区。Windows 11、Python 3.13.13 与既有 `.venv` 上执行 `uv run --no-sync pytest -v --basetemp .pytest_cache/regression-final -o faulthandler_timeout=45`，结果为 **82 passed in 131.48s**，0 失败、0 跳过。Phase 0 到 Phase 4 分别通过 16、26、15、6、19 项。官方 OpenAI Python SDK 的真实回环流式用例和 Windows 隔离目录启动用例均在此次回归中通过。`uv run --no-sync ruff check . examples/` 返回 `All checks passed!`。
+
+首次收集测试时，`pytest` 命令无法导入仓库根目录下的 `examples`。给 `pyproject.toml` 增加 pytest 的 `pythonpath = ["."]` 后，按完整测试路径重新收集并执行。测试子进程和回环通信在允许 Windows 本机套接字的环境中执行。
+
+| 原验收项 | 本轮实测 | 状态 |
+|---|---|---|
+| 社区前端流式对话 | 在 Chrome 中运行 SillyTavern 1.19.1，使用 Custom (OpenAI-compatible) 连接实际运行的 `companion serve`。从 `/v1/models` 发现 `companion:stprobe`，打开 Streaming 后由聊天界面发送消息。`/v1/chat/completions` 返回 HTTP 200，浏览器经 SillyTavern 收到 5 个 SSE 帧，含 2 个非空文本增量和 `[DONE]`，聊天气泡显示流式文本拼接后的完整回复。后端使用离线 Mock 模型。 | **PASS** |
+| 真实社区 CCv3 卡导入与 Lorebook 触发 | 将 Gr3yH0und 发布的 Amelia Ravenwolf 角色卡中的原始 `card.json` 用 `companion import` 导入。CLI 识别为 `ccv3` 并载入 14 条 Lorebook 条目。输入 `Could you tell me about Black Cat?` 时，`lore_0`（The Black Cat Book Shop）出现在回合 Trace 和 `dynamic_inject` 中。无关键词的对照回合未触发该条目。 | **PASS** |
+| 干净 Linux/macOS 从克隆到开聊不超过 3 分钟 | 12 月 6 日的 Debian 镜像下载未完成。12 月 7 日已在干净 Alpine 虚拟机复测，详见 §1.2。 | **本轮未通过** |
+
+浏览器在 1 次网络数据事件中收到本轮的 SSE 帧。兼容端点在内核生成完整回复后发送这些帧。[SillyTavern 1.19.1 官方发布页](https://github.com/SillyTavern/SillyTavern/releases/tag/1.19.1)
+
+CharX 下载中断前已收到完整的首个 ZIP 成员 `card.json`。校验成员大小和 CRC-32 后，将其中 58,819 字节原样保存并走 JSON 导入入口。文件 SHA-256 为 `14f8ddf703e1cfd9a495341d5be98b0db9e0cade1125b284bc1aaa5fe4a99068`。正向回合为 `turn_c2460ab6a633`，对照回合为 `turn_501541191212`。[Amelia Ravenwolf 发布页](https://realm.risuai.net/character/c6cbfd1b-8a22-4191-859c-e2a59599be88)
+
+### 1.2 2026-12-07 干净 Linux 与 Phase 1 GLM 复测
+
+使用 QEMU 11.1.0 和经 SHA-256 校验的 Alpine Linux 3.23.4 x86_64 官方镜像启动干净访客系统。前置工具为 Git 2.52.1、Python 3.12.16 和 uv 0.10.2。已从本地 Git bundle 克隆当前工作区快照。此轮从克隆开始计时，使用空 uv 缓存执行 `uv sync --locked`。uv 已解析 47 个包并构建项目包，3 分钟内未完成依赖安装，未取得 Web 调试台就绪及首轮回复的计时证据。
+
+真实模型验收沿用 Phase 1 对照中的 `glm-5.3-flash`、原网关地址和本地凭据。原网关 `p.share-win.net:10443` 的三次连通性探测均返回 curl 错误 7，尚未取得真实模型回复。端口探测未发送 API 凭据，也未触发推理调用。[Phase 1 模型选型记录](./phase1_selection_report.md)
+
+### 1.3 2026-12-07 五分钟开箱复测
+
+在重新启动的干净 Alpine 3.23.4 虚拟机中，从克隆本地 Git bundle 开始计时。Git、Python 和 uv 在计时前就绪，项目的 uv 缓存为空。GLM 原网关复检仍返回 curl 错误 7，本轮用默认 Mock 配置核验启动和浏览器首轮对话。
+
+**达到 300 秒上限，未完成。** `uv sync --locked` 已解析 47 个包，超时终止时仍处于 PyPI 依赖下载阶段。服务启动及浏览器首轮对话未进入执行。五分钟是本轮复测窗口，原验收阈值为 180 秒。
+
+### 1.4 2026-12-07 运行依赖与内网网关复测
+
+五分钟复测的依赖解析仅耗时 0.67 ms。默认同步包含开发组，下载列表里有 10.3 MiB 的 Ruff 和 2.4 MiB 的 OpenAI SDK。宿主机下载同一份 2,501,161 字节的 Alpine `pydantic-core` wheel 时，PyPI 官方文件源在 24 秒内传了 732,250 字节，清华镜像在 0.75 秒内传完。
+
+快速开始改用 `uv sync --locked --no-dev`，并提供 PyPI 镜像安装步骤。复测通过清华镜像安装 31 个锁定的运行依赖，`uv pip sync --require-hashes` 校验分发文件，再安装本地项目。用 `uv run --no-sync` 初始化模板和启动服务。[快速开始指南](../quickstart.md#使用-pypi-镜像)
+
+复测从干净 Alpine 3.23.4 x86_64 虚拟机执行 `git clone` 开始计时，沿用本地 Git bundle，Git、Python 和 uv 已就绪，项目 uv 缓存为空。Chrome 在 Windows 宿主机打开 Linux 上运行的 Web 调试台，通过 WebSocket 发送消息并确认页面收到完整首轮回复。计时包含克隆、下载与安装依赖、配置、初始化、启动和首轮对话。测试超时仍为 300 秒，验收阈值仍为 180 秒。
+
+| 对话后端 | 克隆至依赖装完 | 克隆至 HTTP 就绪 | 克隆至页面收到首轮回复 |
+|---|---:|---:|---:|
+| 默认 Mock | 10.55 秒 | 13.83 秒 | **17.37 秒** |
+| 内网 `glm-5.3-flash` | 8.97 秒 | 12.78 秒 | **20.35 秒** |
+
+本地配置中的三个模型槽位已切换到内网网关，现有各槽位凭据调用 `/v1/models` 均返回 HTTP 200，列表包含对应模型。真实对话轮次收到了 `bubble_delta`、`bubble_done` 和 `turn_completed`，报告中的完成用量为 188 tokens。干净 Linux 实测满足三分钟目标，macOS 本轮未测。
+
+Windows 全量回归为 **82 passed in 96.04s**，`uv run --no-sync ruff check . examples/` 和 `uv lock --check` 均通过。
 
 ---
 

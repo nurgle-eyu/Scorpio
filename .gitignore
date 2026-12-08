@@ -30,8 +30,15 @@ companions/*
 !companions/.gitkeep
 !companions/examples/
 global/
+eval/runs/
+docs/PHASE_STATE.lock
+
+# Internal automation handoff scripts (keep local only)
+scripts/New-PhaseConversation.ps1
+scripts/phase_handoff.py
 
 # OS & editor artifacts
+frontend/node_modules/
 .DS_Store
 Thumbs.db
 .vscode/

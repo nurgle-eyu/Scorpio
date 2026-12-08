@@ -345,8 +345,19 @@ def extract_charx_archive(
                 if isinstance(lore_obj, dict):
                     extra_lorebooks.append(lore_obj)
             elif (
-                lowered.endswith(".png")
-                and raw_bytes.startswith(_PNG_SIGNATURE)
+                (
+                    (lowered.endswith(".png") and raw_bytes.startswith(_PNG_SIGNATURE))
+                    or (
+                        lowered.endswith((".jpg", ".jpeg"))
+                        and raw_bytes.startswith(b"\xff\xd8\xff")
+                    )
+                    or (
+                        lowered.endswith(".webp")
+                        and len(raw_bytes) >= 12
+                        and raw_bytes[:4] == b"RIFF"
+                        and raw_bytes[8:12] == b"WEBP"
+                    )
+                )
                 and (avatar_bytes is None or "icon" in lowered or "avatar" in lowered)
             ):
                 avatar_bytes = raw_bytes
@@ -633,7 +644,30 @@ def import_character_card(
             )
 
         if normalized.avatar_bytes is not None:
-            (stage_root / "avatar.png").write_bytes(normalized.avatar_bytes)
+            assets_dir = stage_root / "assets"
+            assets_dir.mkdir(parents=True, exist_ok=True)
+            if normalized.avatar_bytes.startswith(_PNG_SIGNATURE):
+                avatar_ext, avatar_mime = "png", "image/png"
+                (stage_root / "avatar.png").write_bytes(normalized.avatar_bytes)
+            elif normalized.avatar_bytes.startswith(b"\xff\xd8\xff"):
+                avatar_ext, avatar_mime = "jpg", "image/jpeg"
+            else:
+                avatar_ext, avatar_mime = "webp", "image/webp"
+            avatar_filename = f"avatar.{avatar_ext}"
+            (assets_dir / avatar_filename).write_bytes(normalized.avatar_bytes)
+            (assets_dir / "avatar.json").write_text(
+                json.dumps(
+                    {
+                        "kind": "custom",
+                        "filename": avatar_filename,
+                        "media_type": avatar_mime,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
 
         # Atomic commit into target_root with backup rollback on overwrite
         if target_root.exists():

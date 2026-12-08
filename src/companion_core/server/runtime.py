@@ -4,19 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import sys
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from companion_core.character.creator import ConversationalCharacterCreator
 from companion_core.character.engine import Phase2CharacterEngine
-from companion_core.config import AppConfig
+from companion_core.config import AppConfig, ModelsConfig
 from companion_core.core.clock import VirtualClock
 from companion_core.core.coalescer import TurnCoalescer
-from companion_core.core.pipeline import CompanionPipeline, ToolEventCallback
+from companion_core.core.pipeline import (
+    CompanionPipeline,
+    TextDeltaCallback,
+    ToolEventCallback,
+)
 from companion_core.core.protocols import MCPBridge, ModelRouter
 from companion_core.core.state_manager import LocalStateManager
 from companion_core.core.types import (
@@ -30,6 +37,8 @@ from companion_core.mcp.bridge import StandardMCPBridge
 from companion_core.memory.bundle import SoulBundleManager
 from companion_core.memory.engine import LocalMemoryEngine
 from companion_core.safety.crisis_guard import MentalCrisisGuardMiddleware
+
+logger = logging.getLogger(__name__)
 
 
 class CompanionServerRuntime:
@@ -90,16 +99,28 @@ class CompanionServerRuntime:
         # Per-session turn locks and last interaction timestamps
         self._session_locks: dict[str, asyncio.Lock] = {}
         self._last_turn_time: dict[str, str] = {}
+        self._active_turns: dict[str, int] = {}
+        self._last_activity: dict[str, str] = {}
+        self._dream_locks: dict[str, asyncio.Lock] = {}
+        self.dream_notices: dict[str, set[asyncio.Queue[None]]] = {}
+        self._dream_wakeup = asyncio.Event()
+        self._dream_task: asyncio.Task[None] | None = None
+        self._stopping = False
         # In-memory trace cache backed by companion-local traces.jsonl (stripped on export)
         self._traces: dict[tuple[str, str], dict[str, Any]] = {}
 
     def resolve_examples_root(self) -> Path | None:
         """Locate the sanitized example companion templates directory."""
-        candidates = [
-            self.bundle.data_dir / "examples",
-            Path(__file__).resolve().parents[3] / "companions" / "examples",
-            Path.cwd() / "companions" / "examples",
-        ]
+        candidates: list[Path] = [self.bundle.data_dir / "examples"]
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "companions" / "examples")
+        candidates.extend(
+            [
+                Path(__file__).resolve().parents[3] / "companions" / "examples",
+                Path.cwd() / "companions" / "examples",
+            ]
+        )
         for candidate in candidates:
             if candidate.is_dir():
                 return candidate.resolve()
@@ -138,6 +159,70 @@ class CompanionServerRuntime:
         self.coalescer.debounce_ms = self.config.features.input_debounce_ms
         self.bundle.global_memory_shared = self.config.features.global_memory_shared
 
+    def reload_models(self, new_models: ModelsConfig) -> None:
+        """Hot-update runtime model routing slots across pipeline and memory engines."""
+        self.config.models = new_models
+        if isinstance(self.router, HeterogeneousModelRouter):
+            self.router.models = new_models
+        else:
+            new_router = HeterogeneousModelRouter(
+                new_models,
+                max_cost_usd=self.config.eval.max_cost_usd,
+            )
+            self.router = new_router
+            self.pipeline.router = new_router
+            self.memory.model_router = new_router
+            self.memory.extractor.model_router = new_router
+
+    def _dream_lock(self, companion_id: str) -> asyncio.Lock:
+        return self._dream_locks.setdefault(companion_id, asyncio.Lock())
+
+    @asynccontextmanager
+    async def _track_turn(self, companion_id: str) -> AsyncIterator[None]:
+        async with self._dream_lock(companion_id):
+            self._active_turns[companion_id] = self._active_turns.get(companion_id, 0) + 1
+        try:
+            yield
+        finally:
+            self._last_activity[companion_id] = self.clock.now_iso(companion_id)
+            self._active_turns[companion_id] -= 1
+
+    async def maybe_run_silent_dream(self, companion_id: str) -> None:
+        """Run maintenance only between turns and after both persisted thresholds are met."""
+        async with self._dream_lock(companion_id):
+            if self._active_turns.get(companion_id) or self._stopping:
+                return
+            last_activity = self._last_activity.get(companion_id)
+            if last_activity is None:
+                store = self.memory.get_store(companion_id)
+                last_activity = await asyncio.to_thread(store.last_user_turn_at)
+            if last_activity is None:
+                return
+            idle_seconds = self.clock.elapsed_seconds(last_activity, self.clock.now(companion_id))
+            if not await self.memory.should_run_auto_dream(companion_id, idle_seconds):
+                return
+            report = await self.memory.run_auto_dream(companion_id, trigger="silent_auto")
+            if report.status == "ok":
+                for queue in self.dream_notices.get(companion_id, ()):
+                    if not queue.full():
+                        queue.put_nowait(None)
+
+    def start_maintenance(self) -> None:
+        self._stopping = False
+        self._dream_task = asyncio.create_task(self._maintain_when_idle())
+
+    async def _maintain_when_idle(self) -> None:
+        while not self._stopping:
+            self._dream_wakeup.clear()
+            for companion_id in await asyncio.to_thread(self.bundle.list_companions):
+                try:
+                    await self.maybe_run_silent_dream(companion_id)
+                except Exception:
+                    logger.exception("Auto Dream failed for companion %s", companion_id)
+            if not self._stopping:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self._dream_wakeup.wait(), timeout=30)
+
     async def run_turn(
         self,
         *,
@@ -150,10 +235,11 @@ class CompanionServerRuntime:
         turn_id: str | None = None,
         confirm_cb: Callable[[ToolCallRequest], Awaitable[bool]] | None = None,
         on_tool_event: ToolEventCallback | None = None,
+        on_text_delta: TextDeltaCallback | None = None,
     ) -> tuple[TurnContext, dict[str, Any]]:
         """Execute a serialized companion turn and persist its X-Ray trace locally."""
         lock_key = f"{companion_id}:{session_id}"
-        async with self._get_session_lock(lock_key):
+        async with self._get_session_lock(lock_key), self._track_turn(companion_id):
             t0 = time.perf_counter()
             now = self.clock.now(companion_id)
             prev_iso = self._last_turn_time.get(lock_key)
@@ -180,6 +266,7 @@ class CompanionServerRuntime:
                 turn,
                 confirm_cb=confirm_cb,
                 on_tool_event=on_tool_event,
+                on_text_delta=on_text_delta,
             )
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             self._last_turn_time[lock_key] = now.isoformat(timespec="seconds")
@@ -310,8 +397,14 @@ class CompanionServerRuntime:
             self.clock.set_time(fixed_time, session_key=companion_id)
         elif offset_seconds is not None:
             self.clock.advance(offset_seconds, session_key=companion_id)
+        self._dream_wakeup.set()
         return self.clock.now_iso(companion_id)
 
     async def shutdown(self) -> None:
+        self._stopping = True
+        self._dream_wakeup.set()
+        if self._dream_task is not None:
+            await self._dream_task
+            self._dream_task = None
         if isinstance(self.mcp_bridge, StandardMCPBridge):
             await self.mcp_bridge.close()

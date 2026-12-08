@@ -32,10 +32,23 @@
 | **D-14** | 模型无关与异构槽位 | 不绑定特定厂商，全面兼容 OpenAI 兼容 / Anthropic / Gemini / Ollama / vLLM 等；按 `chat` / `memory` / `writing` / `embedding` 分槽路由；Prompt 严格按 Prefix Cache 稳定性四段排序。 |
 | **D-15** | 选型验证方法论 | 排除“全量历史直接注入”；先搭 Phase 0 Mock 闭环，再在 Phase 1 用 Kimi / DeepSeek / GLM（+ 本地 Ollama）对照验证 R1/R2 记忆路线、预检索 vs Agentic、纯客观 vs 第一人称印象双轨，以及去 AI 味方案，拿数据拍板默认配置。 |
 | **D-16** | 技术栈锁定 | **已确认**：Python 3.11+ / `uv` / FastAPI / Pydantic v2 / asyncio / SQLite（WAL + FTS5 + Jieba + 可选 `sqlite-vec`）。 |
-| **D-17** | 自动分阶段开发 | **已确认**：Phase 0 → Phase 4 按 `AGENTS.md` 与 `docs/PHASE_STATE.json` 分阶段自动开发；每阶段通过 Exit Gate 并本地 commit 后，通过 `ConversationService/CreateConversation`（同 `projectId`）自动开启下一阶段新对话；Turbo 权限由用户在项目级设置中一次开启并由新对话自动继承；Phase 4 完成后自动终止。 |
+| **D-17** | 自动分阶段开发 | **已确认**：Phase 0 → Phase 4 按 `AGENTS.md` 与 `docs/PHASE_STATE.json` 分阶段自动开发；每阶段通过 Exit Gate 并本地 commit 后，通过 `ConversationService/CreateConversation`（同 `projectId`）自动开启下一阶段新对话；项目目标权限为 Turbo，创建后保存回执，核实新对话有效权限再推进状态；Phase 4 完成后自动终止。 |
 
-## 4. 待补充确认项（可选）
+## 4. 桌面客户端与面向普通用户体验重塑决策（v0.2+ / UX Redesign）
+
+> 详细设计方案见 `docs/04_desktop_app_and_ux_redesign_V1.0.md`。
+
+| 决策编号 | 决策项 | 已确认结论 |
+|---|---|---|
+| **D-18** | 核心不变原则 | 不修改既有去 AI 味策略、三层记忆引擎、写作/RP 物理隔离及 P0 安全红线（G1~G6），不另起语言生成系统；本轮专注面向普通用户的产品形态与界面体验重塑。 |
+| **D-19** | Windows 桌面 `.exe` 形态 | 采用 **Vite + React + Tailwind（静态构建产出至 `web/`）+ `pywebview`（Windows 原生 WebView2 窗口）+ `PyInstaller` 打包 `.exe`**；桌面端内置回环服务并自动处理本地鉴权（用户免输 Token、无黑框）；同时兼容浏览器版且保留未来无缝迁移 Tauri 2 的前端复用性。 |
+| **D-20** | 视觉与交互风格 | 采用 **Claude Desktop 风格**（默认暖米白纸张浅色主题 + 柔和炭灰深色主题、宽敞留白、左侧可折叠边栏、中间清爽对话主舞台、右侧按需滑出抽屉）。 |
+| **D-21** | 极简 API 三项配置 | 图形化模型配置直接给出明确的三项核心输入：**`Base URL`、`Model`、`API Key`**（带连通性测试，Key 仅安全存本地 `.env`，绝不写入明文 `config.yaml`），并兼容本地 Ollama 与离线试玩（Mock）。 |
+| **D-22** | 亲切化人设/记忆与开发者模式隐藏 | 将 `SOUL.md` / `USER.md` / `MEMORY.md` 包装为可爱的**「TA 的小档案」（支持本地上传头像、内置预设头像与 PNG/`.charx` 角色卡自动提取头像）、「TA 眼中的你（印象便签墙）」、「我们的回忆本」**；将 Context X-Ray、手动 `Auto Dream`、Time-Travel、原始 Markdown、重建索引与 `state.json` 回滚收纳进默认关闭的**「开发者模式」**。 |
+
+## 5. 待补充确认项（可选）
 
 - [x] 本地仓库目录（已建于 `D:\companion-core`）
 - [x] 默认技术栈（Python 3.11+ / `uv` / FastAPI / Pydantic v2 / SQLite）
-- [ ] 最终正式项目名（暂定 `companion-core`）与开源协议（默认暂按 `MIT`，发 v0.1 前可随时调整）
+- [x] 开源协议（MIT，已落盘 `LICENSE`）
+- [x] 桌面端与面向普通用户 UX 重塑方案（已落盘 `docs/04_desktop_app_and_ux_redesign_V1.0.md`）

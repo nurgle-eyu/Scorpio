@@ -113,7 +113,7 @@ async def test_external_memory_adapter_protocol_g2_g3_and_pipeline(
         mem_id = receipt.committed_memory_ids[0]
 
         # 2. G2 isolation: fiction workspace & second companion must stay completely separated
-        await adapter.commit_turn(
+        workspace_receipt = await adapter.commit_turn(
             "linwan",
             TurnCommitPayload(
                 turn_id="t_ws_1",
@@ -126,11 +126,13 @@ async def test_external_memory_adapter_protocol_g2_g3_and_pipeline(
                     CandidateMemoryInput(
                         category="fact",
                         content="小说角色陆寻住在旧钟楼",
+                        supersedes_memory_id=mem_id,
                     )
                 ],
                 skip_anti_junk=True,
             ),
         )
+        assert workspace_receipt.superseded_memory_ids == []
         await adapter.commit_turn(
             "other_char",
             TurnCommitPayload(
@@ -334,3 +336,61 @@ async def test_http_mem0_and_letta_transports_wire_format(
     finally:
         await mem0_adapter.close()
         await letta_adapter.close()
+
+
+async def test_rebuild_maps_remote_ids_and_dream_preserves_local_memory(tmp_path: Path) -> None:
+    class ChangingIdTransport(InMemoryLettaTransport):
+        def __init__(self) -> None:
+            super().__init__()
+            self.deleted_ids: list[str] = []
+
+        async def insert_archival_memory(
+            self, *, agent_id: str, text: str, metadata: dict[str, Any]
+        ) -> dict[str, Any]:
+            remote_id = f"remote_{len(self.passages) + 1}"
+            passage = {
+                "id": remote_id, "agent_id": agent_id, "text": text, "metadata": metadata
+            }
+            self.passages[remote_id] = passage
+            return passage
+
+        async def delete_archival_memory(self, *, agent_id: str, passage_id: str) -> bool:
+            self.deleted_ids.append(passage_id)
+            return False  # Keep returning stale results even after a remote deletion request.
+
+    companion = "linwan"
+    bundle = SoulBundleManager(tmp_path / "companions", tmp_path / "global")
+    bundle.init_companion(companion, display_name="林晚")
+    manual_memory = "# MEMORY\n\n- 用户喜欢手写信。\n"
+    bundle.write_memory_md(companion, manual_memory)
+    transport = ChangingIdTransport()
+    adapter = LettaBackendAdapter(bundle, transport=transport, enabled=True)
+    await adapter.run_auto_dream(companion, "test_empty")
+    assert bundle.read_memory_md(companion) == manual_memory
+
+    receipt = await adapter.commit_turn(
+        companion,
+        TurnCommitPayload(
+            turn_id="t1",
+            session_id="s1",
+            user_content="我喜欢黑咖啡",
+            assistant_content="记住了。",
+            created_at="2026-12-06T12:00:00+08:00",
+            candidates=[CandidateMemoryInput(content="用户喜欢黑咖啡")],
+            skip_anti_junk=True,
+        ),
+    )
+    assert receipt.committed_memory_ids == ["remote_1"]
+    await adapter.run_auto_dream(companion, "test_populated")
+    assert manual_memory in bundle.read_memory_md(companion)
+    assert "黑咖啡" in bundle.read_memory_md(companion)
+    await adapter.rebuild_index(companion)
+    assert set(transport.passages) == {"remote_1", "remote_2"}
+
+    # A new process still recognizes the rebuilt copy as the same memory.
+    adapter = LettaBackendAdapter(bundle, transport=transport, enabled=True)
+    assert [m.item.id for m in await adapter.retrieve_cold(companion, "黑咖啡")] == ["remote_1"]
+    assert await adapter.retract(companion, "remote_1", "correction")
+    assert set(transport.deleted_ids) == {"remote_1", "remote_2"}
+    assert await adapter.retrieve_cold(companion, "黑咖啡") == []
+    assert bundle.read_memory_md(companion) == manual_memory

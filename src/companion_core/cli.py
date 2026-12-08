@@ -287,7 +287,7 @@ def serve_cli(
         typer.echo(f"Server startup blocked: {exc}", err=True)
         raise typer.Exit(code=1) from None
 
-    fastapi_app = create_app(cfg)
+    fastapi_app = create_app(cfg, config_path=config_path or Path("config.yaml"))
     if fastapi_app.state.web_dir is not None:
         typer.echo(f"Web Debug Console available at: http://{bind_host}:{cfg.server.port}/")
     if fastapi_app.state.auth_registry.ephemeral_owner_token is not None:
@@ -296,6 +296,36 @@ def serve_cli(
             "session. Set COMPANION_SERVER_TOKEN in .env for persistent auth."
         )
     uvicorn.run(fastapi_app, host=bind_host, port=cfg.server.port)
+
+
+@app.command("desktop")
+def desktop_cli(
+    config_path: Path | None = typer.Option(
+        None, "--config", "-c", help="Path to config.yaml."
+    ),
+    data_dir: Path | None = typer.Option(
+        None, "--data-dir", help="Override companions data directory."
+    ),
+    width: int = typer.Option(1240, "--width", help="Initial desktop window width."),
+    height: int = typer.Option(820, "--height", help="Initial desktop window height."),
+    devtools: bool = typer.Option(
+        False, "--devtools", help="Enable WebView developer tools for debugging."
+    ),
+) -> None:
+    """Launch the native Windows/macOS/Linux desktop window (pywebview + Edge WebView2)."""
+    from companion_core.desktop.launcher import launch_desktop_app
+
+    try:
+        launch_desktop_app(
+            config_path=config_path,
+            data_dir=data_dir,
+            width=width,
+            height=height,
+            debug_devtools=devtools,
+        )
+    except RuntimeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from None
 
 
 @app.command("rebuild-index")

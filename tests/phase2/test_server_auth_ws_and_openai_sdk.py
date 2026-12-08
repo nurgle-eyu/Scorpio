@@ -306,6 +306,40 @@ class _WSToolRouter(MockModelRouter):
         yield LLMStreamEvent(event_type="done", finish_reason="stop")
 
 
+def test_websocket_interrupt_cancels_reported_turn(tmp_path: Path, monkeypatch) -> None:
+    app, owner, _ = _build_test_app(tmp_path)
+    runtime = app.state.runtime
+    run_turn = runtime.run_turn
+
+    async def slow_turn(**kwargs):
+        if kwargs["content"] == "slow message":
+            await asyncio.sleep(1)
+        return await run_turn(**kwargs)
+
+    monkeypatch.setattr(runtime, "run_turn", slow_turn)
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            "/api/v1/ws/luna/interrupt_test",
+            headers={"Authorization": f"Bearer {owner.token}"},
+        ) as ws,
+    ):
+        ws.send_json({"type": "user_message", "msg_id": "slow", "content": "slow message"})
+        started = ws.receive_json()
+        assert started["type"] == "turn_started"
+        ws.send_json({"type": "interrupt", "turn_id": started["turn_id"]})
+        assert ws.receive_json() == {"type": "turn_interrupted", "turn_id": started["turn_id"]}
+
+        ws.send_json({"type": "user_message", "msg_id": "next", "content": "next message"})
+        next_turn = ws.receive_json()
+        assert next_turn["type"] == "turn_started"
+        assert next_turn["coalesced_msg_ids"] == ["next"]
+        while (event := ws.receive_json())["type"] in {"bubble_delta", "bubble_done"}:
+            assert event["turn_id"] == next_turn["turn_id"]
+        assert event["type"] == "turn_completed"
+        assert event["turn_id"] == next_turn["turn_id"]
+
+
 def test_websocket_authorized_multi_bubble_and_hitl_confirm(tmp_path: Path) -> None:
     """Verify trusted-origin WS with subprotocol bearer auth, multi-bubble, & tool_confirm."""
     server_cfg = MCPServerConfig(

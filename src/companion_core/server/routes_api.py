@@ -11,12 +11,33 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from companion_core.character.avatar import (
+    MAX_AVATAR_BYTES,
+    AvatarValidationError,
+    list_avatar_presets,
+    load_avatar_bytes,
+    reset_avatar,
+    save_custom_avatar,
+    set_preset_avatar,
+)
 from companion_core.character.bundle_io import export_companion_bundle
 from companion_core.character.card_importer import CardImportError, parse_character_card_bytes
 from companion_core.character.lorebook import LorebookValidationError, parse_lorebook_entries
+from companion_core.character.profile_codec import (
+    CompanionProfileUpdate,
+    read_companion_profile,
+    write_companion_profile,
+)
 from companion_core.core.types import InteractionMode
 from companion_core.safety.sandbox import SandboxViolationError, validate_identifier
 from companion_core.server.auth import AuthRegistry, authenticate_http_request
+from companion_core.server.model_settings import (
+    ModelSettingsUpdateRequest,
+    ModelTestRequest,
+    apply_model_settings_update,
+    serialize_model_settings,
+    test_model_connectivity,
+)
 from companion_core.server.runtime import CompanionServerRuntime
 
 router = APIRouter(prefix="/api/v1", tags=["companion-api"])
@@ -100,6 +121,59 @@ async def list_templates(request: Request) -> dict[str, Any]:
     return {"templates": runtime.list_example_templates()}
 
 
+@router.get("/avatar-presets")
+async def get_avatar_presets(request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    authenticate_http_request(request, registry, required_scopes=("chat", "admin", "debug"))
+    return {"presets": list_avatar_presets()}
+
+
+@router.get("/settings/model")
+async def get_model_settings(request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    authenticate_http_request(
+        request, registry, required_scopes=("admin", "debug"), companion_id="*"
+    )
+    return serialize_model_settings(runtime.config)
+
+
+@router.put("/settings/model")
+async def put_model_settings(
+    body: ModelSettingsUpdateRequest,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    authenticate_http_request(request, registry, required_scopes=("admin",), companion_id="*")
+    try:
+        new_models = apply_model_settings_update(
+            runtime.config,
+            body,
+            config_path=request.app.state.config_path,
+            env_file=request.app.state.env_file,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    runtime.reload_models(new_models)
+    return {"saved": True, **serialize_model_settings(runtime.config)}
+
+
+@router.post("/settings/model/test")
+async def post_test_model_settings(
+    body: ModelTestRequest,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    authenticate_http_request(request, registry, required_scopes=("admin",), companion_id="*")
+    return await test_model_connectivity(
+        runtime.config,
+        body,
+        http_client=request.app.state.model_test_client,
+    )
+
+
 @router.get("/companions")
 async def list_companions(request: Request) -> dict[str, Any]:
     registry: AuthRegistry = request.app.state.auth_registry
@@ -107,11 +181,19 @@ async def list_companions(request: Request) -> dict[str, Any]:
     principal = authenticate_http_request(
         request, registry, required_scopes=("chat", "admin", "debug")
     )
-    items = [
-        {"companion_id": cid}
-        for cid in runtime.bundle.list_companions()
-        if principal.can_access_companion(cid)
-    ]
+    items: list[dict[str, Any]] = []
+    for cid in runtime.bundle.list_companions():
+        if not principal.can_access_companion(cid):
+            continue
+        profile = read_companion_profile(runtime.bundle, cid)
+        items.append(
+            {
+                "companion_id": cid,
+                "display_name": profile.display_name,
+                "tagline": profile.tagline,
+                "avatar": profile.avatar,
+            }
+        )
     return {"companions": items}
 
 
@@ -391,10 +473,139 @@ async def http_chat(companion_id: str, body: ChatRequest, request: Request) -> d
     }
 
 
+@router.get("/companions/{companion_id}/profile")
+async def get_companion_profile(companion_id: str, request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin", "debug"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    profile = read_companion_profile(runtime.bundle, valid_id)
+    return {"companion_id": valid_id, "profile": profile.model_dump()}
+
+
+@router.put("/companions/{companion_id}/profile")
+async def put_companion_profile(
+    companion_id: str,
+    body: CompanionProfileUpdate,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin",), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+
+    profile = write_companion_profile(runtime.bundle, valid_id, body)
+    terms = runtime.bundle.extract_custom_terms(valid_id)
+    if terms:
+        runtime.memory.register_custom_terms(valid_id, terms)
+    rebuild_report = await runtime.memory.rebuild_index(valid_id)
+    return {
+        "companion_id": valid_id,
+        "profile": profile.model_dump(),
+        "synced": True,
+        "rebuild": rebuild_report.model_dump(),
+    }
+
+
+@router.get("/companions/{companion_id}/avatar")
+async def get_companion_avatar(companion_id: str, request: Request) -> Response:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin", "debug"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    payload, media_type = load_avatar_bytes(runtime.bundle, valid_id)
+    return Response(
+        content=payload,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/companions/{companion_id}/avatar")
+async def post_companion_avatar(
+    companion_id: str,
+    request: Request,
+    file: UploadFile | None = File(default=None),
+    preset_id: str | None = Form(default=None),
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin",), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+
+    chosen_preset = preset_id
+    if file is None and not chosen_preset:
+        content_type = request.headers.get("content-type", "").lower()
+        if "application/json" in content_type:
+            try:
+                raw_json = await request.json()
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail="无效的 JSON 请求体。") from exc
+            if isinstance(raw_json, dict) and raw_json.get("preset_id"):
+                chosen_preset = str(raw_json["preset_id"])
+
+    if chosen_preset:
+        try:
+            avatar = set_preset_avatar(runtime.bundle, valid_id, chosen_preset)
+        except AvatarValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"companion_id": valid_id, "avatar": avatar}
+
+    if file is None:
+        raise HTTPException(status_code=400, detail="请上传图片文件或选择预设头像。")
+
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_AVATAR_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="头像文件不能超过 5MB。",
+            )
+        chunks.append(chunk)
+    try:
+        avatar = save_custom_avatar(runtime.bundle, valid_id, b"".join(chunks))
+    except AvatarValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"companion_id": valid_id, "avatar": avatar}
+
+
+@router.delete("/companions/{companion_id}/avatar")
+async def delete_companion_avatar(companion_id: str, request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin",), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    avatar = reset_avatar(runtime.bundle, valid_id)
+    return {"companion_id": valid_id, "avatar": avatar}
+
+
 @router.get("/companions/{companion_id}/files/{file_type}")
 async def get_hot_file(
     companion_id: str,
-    file_type: Literal["soul", "user", "memory"],
+    file_type: Literal["soul", "user", "memory", "voice_anchors"],
     request: Request,
 ) -> dict[str, Any]:
     registry: AuthRegistry = request.app.state.auth_registry
@@ -409,6 +620,8 @@ async def get_hot_file(
         content = runtime.bundle.read_soul(valid_id)
     elif file_type == "user":
         content = runtime.bundle.read_user(valid_id)
+    elif file_type == "voice_anchors":
+        content = runtime.bundle.read_voice_anchors(valid_id)
     else:
         content = runtime.bundle.read_memory_md(valid_id)
     return {"companion_id": valid_id, "file_type": file_type, "content": content}
@@ -417,7 +630,7 @@ async def get_hot_file(
 @router.put("/companions/{companion_id}/files/{file_type}")
 async def put_hot_file(
     companion_id: str,
-    file_type: Literal["soul", "user", "memory"],
+    file_type: Literal["soul", "user", "memory", "voice_anchors"],
     body: FileUpdateRequest,
     request: Request,
 ) -> dict[str, Any]:
@@ -433,6 +646,8 @@ async def put_hot_file(
         runtime.bundle.write_soul(valid_id, body.content)
     elif file_type == "user":
         runtime.bundle.write_user(valid_id, body.content)
+    elif file_type == "voice_anchors":
+        runtime.bundle.write_text(valid_id, "skills/voice_anchors.md", body.content)
     else:
         runtime.bundle.write_memory_md(valid_id, body.content)
 

@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from companion_core.character.engine import Phase2CharacterEngine
 
 ToolEventCallback = Callable[[str, str, str, str | None], Awaitable[None]]
+TextDeltaCallback = Callable[[str], Awaitable[None]]
 
 MEMORY_SEARCH_TOOL = ToolSchema(
     name="memory_search",
@@ -238,7 +239,7 @@ class CompanionPipeline:
         *,
         confirm_cb: Callable[[ToolCallRequest], Awaitable[bool]] | None = None,
         on_tool_event: ToolEventCallback | None = None,
-    ) -> str:
+    ) -> list[str]:
         """Stream LLM response and handle up to 2 rounds of memory or MCP tool calls."""
         current_bundle = bundle
         chunks: list[str] = []
@@ -328,7 +329,7 @@ class CompanionPipeline:
             "completion_tokens": total_completion,
             "cached_tokens": total_cached,
         }
-        return "".join(chunks)
+        return chunks
 
     async def process_turn(
         self,
@@ -339,6 +340,7 @@ class CompanionPipeline:
         skip_anti_junk: bool = False,
         confirm_cb: Callable[[ToolCallRequest], Awaitable[bool]] | None = None,
         on_tool_event: ToolEventCallback | None = None,
+        on_text_delta: TextDeltaCallback | None = None,
     ) -> TurnContext:
         """Run a full 8-stage turn end-to-end (sync reply + commit)."""
         ctx = TurnContext(
@@ -440,6 +442,7 @@ class CompanionPipeline:
         await self._run_stage("before_llm_request", ctx)
 
         # LLM Streaming + Stage 6 (on_tool_call)
+        model_chunks: list[str] = []
         if ctx.guarded_response is not None:
             ctx.raw_assistant_text = ctx.guarded_response
         else:
@@ -447,7 +450,7 @@ class CompanionPipeline:
                 "writing" if turn.mode == InteractionMode.WRITING else "chat"
             )
             tools = await self._active_tools(turn.mode)
-            ctx.raw_assistant_text = await self._stream_with_tools(
+            model_chunks = await self._stream_with_tools(
                 slot,
                 ctx,
                 ctx.context_bundle,
@@ -455,6 +458,7 @@ class CompanionPipeline:
                 confirm_cb=confirm_cb,
                 on_tool_event=on_tool_event,
             )
+            ctx.raw_assistant_text = "".join(model_chunks)
 
         # G1: Enforce tool truthfulness (zero false success claims)
         verified_text, g1_corrected = enforce_tool_truthfulness(
@@ -473,6 +477,12 @@ class CompanionPipeline:
         if g4_redacted:
             ctx.raw_assistant_text = safe_text
             ctx.metadata["g4_secret_redacted"] = True
+
+        # Both guards inspect the whole reply, including matches split across model chunks.
+        if on_text_delta is not None and not (g1_corrected or g4_redacted):
+            for chunk in model_chunks:
+                if chunk:
+                    await on_text_delta(chunk)
 
         # Stage 7: on_output_pace
         if self.character_engine is not None:
