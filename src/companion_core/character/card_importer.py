@@ -54,6 +54,7 @@ class NormalizedCard:
     personality: str = ""
     scenario: str = ""
     first_mes: str = ""
+    alternate_greetings: list[str] = field(default_factory=list)
     mes_example: str = ""
     system_prompt: str = ""
     creator_notes: str = ""
@@ -500,8 +501,18 @@ def normalize_card_payload(
         else []
     )
 
+    first_mes = str(data.get("first_mes") or "").strip()
+    alt_raw = data.get("alternate_greetings")
+    alternate_greetings = (
+        [str(g).strip() for g in alt_raw if isinstance(g, str) and g.strip()]
+        if isinstance(alt_raw, list)
+        else []
+    )
+
     canonical_data = dict(data)
     canonical_data["name"] = name
+    canonical_data["first_mes"] = first_mes
+    canonical_data["alternate_greetings"] = alternate_greetings
     canonical_ccv3 = {
         "spec": "chara_card_v3",
         "spec_version": "3.0",
@@ -514,7 +525,8 @@ def normalize_card_payload(
         description=str(data.get("description") or "").strip(),
         personality=str(data.get("personality") or "").strip(),
         scenario=str(data.get("scenario") or "").strip(),
-        first_mes=str(data.get("first_mes") or "").strip(),
+        first_mes=first_mes,
+        alternate_greetings=alternate_greetings,
         mes_example=str(data.get("mes_example") or "").strip(),
         system_prompt=str(data.get("system_prompt") or "").strip(),
         creator_notes=str(data.get("creator_notes") or "").strip(),
@@ -682,12 +694,71 @@ def import_character_card(
     finally:
         shutil.rmtree(stage_parent, ignore_errors=True)
 
+    greetings_total = (1 if normalized.first_mes else 0) + len(normalized.alternate_greetings)
     return CharacterImportResult(
         companion_id=valid_id,
         name=normalized.name,
         spec=normalized.spec,
         lore_entries_count=len(normalized.lore_entries),
+        greetings_count=greetings_total,
         has_avatar=normalized.avatar_bytes is not None,
         skills_count=1,
         warnings=normalized.warnings,
     )
+
+
+def read_companion_greetings(
+    bundle: SoulBundleManager,
+    companion_id: str,
+    *,
+    user_name: str = "你",
+) -> list[dict[str, Any]]:
+    """Read `first_mes` + `alternate_greetings` from a companion's `character.json`."""
+    char_path = bundle.resolve_companion_file(companion_id, "character.json")
+    if not char_path.is_file():
+        return []
+    try:
+        raw = json.loads(char_path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(raw, dict):
+        return []
+    data = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+    char_name = str(data.get("name") or companion_id).strip() or companion_id
+
+    def _render(text: str) -> str:
+        return (
+            text.replace("{{char}}", char_name)
+            .replace("{{CHAR}}", char_name)
+            .replace("{{user}}", user_name)
+            .replace("{{USER}}", user_name)
+            .strip()
+        )
+
+    greetings: list[dict[str, Any]] = []
+    first_mes = str(data.get("first_mes") or "").strip()
+    if first_mes:
+        greetings.append(
+            {
+                "index": 0,
+                "label": "默认开场白",
+                "is_primary": True,
+                "content": _render(first_mes),
+                "raw_content": first_mes,
+            }
+        )
+    alt_raw = data.get("alternate_greetings")
+    if isinstance(alt_raw, list):
+        for alt in alt_raw:
+            if isinstance(alt, str) and alt.strip():
+                idx = len(greetings)
+                greetings.append(
+                    {
+                        "index": idx,
+                        "label": f"备用开场白 #{idx}",
+                        "is_primary": False,
+                        "content": _render(alt),
+                        "raw_content": alt.strip(),
+                    }
+                )
+    return greetings

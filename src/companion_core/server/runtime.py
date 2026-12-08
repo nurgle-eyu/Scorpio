@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from companion_core.character.card_importer import read_companion_greetings
 from companion_core.character.creator import ConversationalCharacterCreator
 from companion_core.character.engine import Phase2CharacterEngine
 from companion_core.config import AppConfig, ModelsConfig
@@ -27,15 +28,20 @@ from companion_core.core.pipeline import (
 from companion_core.core.protocols import MCPBridge, ModelRouter
 from companion_core.core.state_manager import LocalStateManager
 from companion_core.core.types import (
+    ChatMessage,
     CoalescedTurn,
+    ConversationNode,
     InteractionMode,
+    StateChangeProposal,
     ToolCallRequest,
     TurnContext,
+    UserActionEvent,
 )
 from companion_core.llm.router import HeterogeneousModelRouter
 from companion_core.mcp.bridge import StandardMCPBridge
 from companion_core.memory.bundle import SoulBundleManager
 from companion_core.memory.engine import LocalMemoryEngine
+from companion_core.presets.builtin_presets import PresetManager
 from companion_core.safety.crisis_guard import MentalCrisisGuardMiddleware
 
 logger = logging.getLogger(__name__)
@@ -86,6 +92,7 @@ class CompanionServerRuntime:
             debounce_ms=config.features.input_debounce_ms,
             clock=self.clock,
         )
+        self.preset_manager = PresetManager(config.global_dir)
         self.pipeline = CompanionPipeline(
             config,
             self.memory,
@@ -95,6 +102,7 @@ class CompanionServerRuntime:
             character_engine=self.character,
             mcp_bridge=self.mcp_bridge,
             crisis_guard=self.crisis_guard,
+            preset_manager=self.preset_manager,
         )
         # Per-session turn locks and last interaction timestamps
         self._session_locks: dict[str, asyncio.Lock] = {}
@@ -223,6 +231,618 @@ class CompanionServerRuntime:
                 with suppress(TimeoutError):
                     await asyncio.wait_for(self._dream_wakeup.wait(), timeout=30)
 
+    async def _persist_tree_node(
+        self,
+        companion_id: str,
+        node: ConversationNode,
+        *,
+        deactivate_siblings: bool = False,
+    ) -> ConversationNode:
+        store = self.memory.get_store(companion_id)
+        await asyncio.to_thread(
+            store.insert_conversation_node, node, deactivate_siblings=deactivate_siblings
+        )
+        await asyncio.to_thread(
+            self.bundle.append_archive_record,
+            companion_id,
+            "conversation_nodes",
+            {**node.model_dump(), "deactivate_siblings": deactivate_siblings},
+        )
+        return node
+
+    async def _archive_branch_activation(
+        self,
+        companion_id: str,
+        session_id: str,
+        scope: str,
+        node_id: str,
+        make_leaf: bool | None = None,
+    ) -> None:
+        await asyncio.to_thread(
+            self.bundle.append_archive_record,
+            companion_id,
+            "conversation_nodes",
+            {
+                "op": "activate",
+                "session_id": session_id,
+                "scope": scope,
+                "node_id": node_id,
+                "make_leaf": make_leaf,
+            },
+        )
+
+    @staticmethod
+    def _scope_for_workspace(workspace_id: str | None) -> str:
+        return f"workspace:{workspace_id}" if workspace_id else "character"
+
+    async def _build_tree_payload(
+        self,
+        companion_id: str,
+        session_id: str,
+        scope: str,
+    ) -> dict[str, Any]:
+        store = self.memory.get_store(companion_id)
+        nodes = await asyncio.to_thread(store.list_conversation_nodes, session_id, scope)
+        active_path = await asyncio.to_thread(store.get_active_path, session_id, scope)
+        siblings_by_group: dict[str, list[dict[str, Any]]] = {}
+        for n in nodes:
+            siblings_by_group.setdefault(n.swipe_group_id, []).append(
+                {
+                    "node_id": n.node_id,
+                    "swipe_index": n.swipe_index,
+                    "is_active": n.is_active,
+                    "state_version": n.state_version,
+                    "created_at": n.created_at,
+                }
+            )
+        state = await self.state_manager.get_current(companion_id)
+        return {
+            "companion_id": companion_id,
+            "session_id": session_id,
+            "scope": scope,
+            "active_leaf_id": active_path[-1].node_id if active_path else None,
+            "active_path": [n.model_dump() for n in active_path],
+            "nodes": [n.model_dump() for n in nodes],
+            "siblings_by_group": siblings_by_group,
+            "current_state_version": state.version,
+        }
+
+    async def get_greetings(
+        self,
+        companion_id: str,
+        *,
+        session_id: str = "default",
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
+        scope = self._scope_for_workspace(workspace_id)
+        greetings = await asyncio.to_thread(read_companion_greetings, self.bundle, companion_id)
+        store = self.memory.get_store(companion_id)
+        active_path = await asyncio.to_thread(store.get_active_path, session_id, scope)
+        greeting_group = f"greeting:{session_id}:{scope}"
+        active_index = 0
+        has_conversation = False
+        if active_path:
+            root = active_path[0]
+            if root.swipe_group_id == greeting_group:
+                active_index = root.swipe_index
+                has_conversation = len(active_path) > 1
+            else:
+                has_conversation = True
+        return {
+            "companion_id": companion_id,
+            "session_id": session_id,
+            "scope": scope,
+            "greetings": greetings,
+            "active_index": active_index,
+            "has_conversation": has_conversation,
+        }
+
+    async def select_greeting(
+        self,
+        companion_id: str,
+        greeting_index: int,
+        *,
+        session_id: str = "default",
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
+        scope = self._scope_for_workspace(workspace_id)
+        greetings = await asyncio.to_thread(read_companion_greetings, self.bundle, companion_id)
+        if not greetings:
+            raise KeyError(f"Companion '{companion_id}' defines no opening greetings.")
+        if greeting_index < 0 or greeting_index >= len(greetings):
+            raise IndexError(
+                f"greeting_index {greeting_index} out of range (0..{len(greetings) - 1})."
+            )
+
+        lock_key = f"{companion_id}:{session_id}"
+        async with self._get_session_lock(lock_key):
+            store = self.memory.get_store(companion_id)
+            greeting_group = f"greeting:{session_id}:{scope}"
+            existing_siblings = await asyncio.to_thread(store.list_swipe_siblings, greeting_group)
+            prev_active = next((n for n in existing_siblings if n.is_active), None)
+            chosen_existing = next(
+                (n for n in existing_siblings if n.swipe_index == greeting_index), None
+            )
+
+            baseline_ver = await self.state_manager.ensure_snapshot(
+                companion_id, reason="greeting_baseline"
+            )
+            now_iso = self.clock.now_iso(companion_id)
+
+            if chosen_existing is not None:
+                new_path = await asyncio.to_thread(
+                    store.activate_node_branch,
+                    session_id,
+                    scope,
+                    chosen_existing.node_id,
+                    make_leaf=False,
+                )
+                await self._archive_branch_activation(
+                    companion_id, session_id, scope, chosen_existing.node_id, make_leaf=False
+                )
+                target_ver = next(
+                    (n.state_version for n in reversed(new_path) if n.state_version is not None),
+                    baseline_ver,
+                )
+                restored_state = await self.state_manager.rollback(companion_id, target_ver)
+                chosen_node = chosen_existing
+            else:
+                chosen_node = ConversationNode(
+                    node_id=f"node_greet_{uuid.uuid4().hex[:10]}",
+                    parent_node_id=None,
+                    session_id=session_id,
+                    scope=scope,
+                    role="assistant",
+                    content=str(greetings[greeting_index]["content"]),
+                    swipe_group_id=greeting_group,
+                    swipe_index=greeting_index,
+                    is_active=True,
+                    state_version=baseline_ver,
+                    turn_id=None,
+                    created_at=now_iso,
+                )
+                await self._persist_tree_node(
+                    companion_id, chosen_node, deactivate_siblings=True
+                )
+                cur_state = await self.state_manager.get_current(companion_id)
+                restored_state = (
+                    await self.state_manager.rollback(companion_id, baseline_ver)
+                    if cur_state.version != baseline_ver
+                    else cur_state
+                )
+
+            if prev_active is not None and prev_active.node_id != chosen_node.node_id:
+                await self.memory.record_user_action_event(
+                    companion_id,
+                    UserActionEvent(
+                        event_id=f"uae_{uuid.uuid4().hex[:12]}",
+                        session_id=session_id,
+                        scope=scope,
+                        event_type="swipe_switched",
+                        target_id=chosen_node.node_id,
+                        payload={
+                            "kind": "greeting",
+                            "swipe_group_id": greeting_group,
+                            "from_node_id": prev_active.node_id,
+                            "to_node_id": chosen_node.node_id,
+                            "swipe_index": greeting_index,
+                        },
+                        created_at=now_iso,
+                    ),
+                )
+
+            tree = await self._build_tree_payload(companion_id, session_id, scope)
+            return {
+                "greeting": greetings[greeting_index],
+                "active_index": greeting_index,
+                "node": chosen_node.model_dump(),
+                "state": restored_state.model_dump(),
+                "tree": tree,
+            }
+
+    async def get_conversation_tree(
+        self,
+        companion_id: str,
+        *,
+        session_id: str = "default",
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
+        scope = self._scope_for_workspace(workspace_id)
+        return await self._build_tree_payload(companion_id, session_id, scope)
+
+    async def activate_branch(
+        self,
+        companion_id: str,
+        node_id: str,
+        *,
+        make_leaf: bool | None = None,
+    ) -> dict[str, Any]:
+        """Switch active branch to `node_id` and sync-rollback `state.json` via StateManager."""
+        store = self.memory.get_store(companion_id)
+        target = await asyncio.to_thread(store.get_conversation_node, node_id)
+        if target is None:
+            raise KeyError(f"Conversation node '{node_id}' not found.")
+
+        lock_key = f"{companion_id}:{target.session_id}"
+        async with self._get_session_lock(lock_key):
+            new_path = await asyncio.to_thread(
+                store.activate_node_branch,
+                target.session_id,
+                target.scope,
+                node_id,
+                make_leaf=make_leaf,
+            )
+            await self._archive_branch_activation(
+                companion_id, target.session_id, target.scope, node_id, make_leaf=make_leaf
+            )
+            target_state_version = next(
+                (n.state_version for n in reversed(new_path) if n.state_version is not None),
+                None,
+            )
+            if target_state_version is not None:
+                restored_state = await self.state_manager.rollback(
+                    companion_id, target_state_version
+                )
+            else:
+                restored_state = await self.state_manager.get_current(companion_id)
+
+            tree = await self._build_tree_payload(
+                companion_id, target.session_id, target.scope
+            )
+            return {
+                "activated_node_id": node_id,
+                "restored_from_version": target_state_version,
+                "state": restored_state.model_dump(),
+                "tree": tree,
+            }
+
+    async def swipe_node(
+        self,
+        companion_id: str,
+        node_id: str,
+        *,
+        action: str = "switch",
+        swipe_index: int | None = None,
+        mode: InteractionMode = InteractionMode.RP,
+        state_proposal: StateChangeProposal | None = None,
+    ) -> dict[str, Any]:
+        """Switch to a sibling swipe (with state rollback) or regenerate a new assistant swipe."""
+        store = self.memory.get_store(companion_id)
+        target = await asyncio.to_thread(store.get_conversation_node, node_id)
+        if target is None:
+            raise KeyError(f"Conversation node '{node_id}' not found.")
+
+        lock_key = f"{companion_id}:{target.session_id}"
+        async with self._get_session_lock(lock_key), self._track_turn(companion_id):
+            if action == "switch":
+                siblings = await asyncio.to_thread(store.list_swipe_siblings, target.swipe_group_id)
+                if not siblings:
+                    raise KeyError(f"No swipe siblings found for node '{node_id}'.")
+                if swipe_index is None:
+                    cur_pos = next(
+                        (i for i, n in enumerate(siblings) if n.node_id == target.node_id), 0
+                    )
+                    chosen = siblings[(cur_pos + 1) % len(siblings)]
+                else:
+                    chosen = next((n for n in siblings if n.swipe_index == swipe_index), None)
+                    if chosen is None:
+                        raise KeyError(
+                            f"Swipe index {swipe_index} not found in group "
+                            f"'{target.swipe_group_id}'."
+                        )
+
+                new_path = await asyncio.to_thread(
+                    store.activate_node_branch,
+                    target.session_id,
+                    target.scope,
+                    chosen.node_id,
+                    make_leaf=False,
+                )
+                await self._archive_branch_activation(
+                    companion_id,
+                    target.session_id,
+                    target.scope,
+                    chosen.node_id,
+                    make_leaf=False,
+                )
+                target_ver = next(
+                    (n.state_version for n in reversed(new_path) if n.state_version is not None),
+                    None,
+                )
+                if target_ver is not None:
+                    restored_state = await self.state_manager.rollback(companion_id, target_ver)
+                else:
+                    restored_state = await self.state_manager.get_current(companion_id)
+
+                now_iso = self.clock.now_iso(companion_id)
+                if chosen.node_id != target.node_id:
+                    await self.memory.record_user_action_event(
+                        companion_id,
+                        UserActionEvent(
+                            event_id=f"uae_{uuid.uuid4().hex[:12]}",
+                            session_id=target.session_id,
+                            scope=target.scope,
+                            event_type="swipe_switched",
+                            target_id=chosen.node_id,
+                            payload={
+                                "swipe_group_id": chosen.swipe_group_id,
+                                "from_node_id": target.node_id,
+                                "to_node_id": chosen.node_id,
+                                "swipe_index": chosen.swipe_index,
+                                "restored_from_version": target_ver,
+                            },
+                            created_at=now_iso,
+                        ),
+                    )
+                tree = await self._build_tree_payload(
+                    companion_id, target.session_id, target.scope
+                )
+                return {
+                    "action": "switch",
+                    "node": chosen.model_dump(),
+                    "restored_from_version": target_ver,
+                    "state": restored_state.model_dump(),
+                    "tree": tree,
+                }
+
+            if action != "regenerate":
+                raise ValueError(f"Unsupported swipe action: {action!r}")
+            if target.role != "assistant" or target.parent_node_id is None:
+                raise ValueError(
+                    "Only assistant reply nodes with a user parent can be regenerated."
+                )
+
+            parent_user = await asyncio.to_thread(
+                store.get_conversation_node, target.parent_node_id
+            )
+            if parent_user is None:
+                raise KeyError(f"Parent user node '{target.parent_node_id}' not found.")
+
+            # Roll back state to the exact pre-turn state version bound to parent_user
+            if parent_user.state_version is not None:
+                await self.state_manager.rollback(companion_id, parent_user.state_version)
+
+            ancestors = await asyncio.to_thread(store.get_path_to_node, parent_user.node_id)
+            history_before_user = [
+                ChatMessage(role=n.role, content=n.content, turn_id=n.turn_id)
+                for n in ancestors[:-1]
+            ]
+
+            t0 = time.perf_counter()
+            now = self.clock.now(companion_id)
+            now_iso = now.isoformat(timespec="seconds")
+            tid = f"turn_{uuid.uuid4().hex[:12]}"
+            turn = CoalescedTurn(
+                turn_id=tid,
+                companion_id=companion_id,
+                session_id=target.session_id,
+                scope=target.scope,
+                mode=mode,
+                merged_content=parent_user.content,
+                raw_msg_ids=[tid],
+                current_time=now,
+                elapsed_since_last_sec=0.0,
+            )
+            ctx = await self.pipeline.process_turn(
+                turn,
+                state_proposal=state_proposal,
+                recent_messages_override=history_before_user,
+            )
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            post_ver = (
+                ctx.state_commit_result.new_version
+                if ctx.state_commit_result is not None
+                else await self.state_manager.ensure_snapshot(companion_id, reason="swipe_snapshot")
+            )
+
+            next_idx = await asyncio.to_thread(store.next_swipe_index, target.swipe_group_id)
+            new_node = ConversationNode(
+                node_id=f"node_asst_{uuid.uuid4().hex[:10]}",
+                parent_node_id=parent_user.node_id,
+                session_id=target.session_id,
+                scope=target.scope,
+                role="assistant",
+                content=ctx.raw_assistant_text,
+                swipe_group_id=target.swipe_group_id,
+                swipe_index=next_idx,
+                is_active=True,
+                state_version=post_ver,
+                turn_id=tid,
+                created_at=now_iso,
+            )
+            await self._persist_tree_node(companion_id, new_node, deactivate_siblings=True)
+            ctx.metadata["tree"] = {
+                "user_node_id": parent_user.node_id,
+                "assistant_node_id": new_node.node_id,
+                "swipe_group_id": new_node.swipe_group_id,
+                "swipe_index": new_node.swipe_index,
+                "state_version": post_ver,
+            }
+            trace = self._build_trace(ctx, latency_ms=latency_ms)
+            self._save_trace(companion_id, tid, trace)
+            cur_state = await self.state_manager.get_current(companion_id)
+            tree = await self._build_tree_payload(companion_id, target.session_id, target.scope)
+            return {
+                "action": "regenerate",
+                "node": new_node.model_dump(),
+                "reply": ctx.raw_assistant_text,
+                "bubbles": [b.model_dump() for b in ctx.output_bubbles],
+                "state": cur_state.model_dump(),
+                "tree": tree,
+                "trace_summary": {
+                    "turn_id": trace["turn_id"],
+                    "latency_ms": trace["latency_ms"],
+                    "llm_usage": trace["llm_usage"],
+                },
+            }
+
+    async def edit_node(
+        self,
+        companion_id: str,
+        node_id: str,
+        new_content: str,
+        *,
+        mode: InteractionMode = InteractionMode.RP,
+        regenerate: bool = True,
+        state_proposal: StateChangeProposal | None = None,
+    ) -> dict[str, Any]:
+        """Edit any floor by creating an Append-Only sibling branch (preserving old branch)."""
+        cleaned = new_content.strip()
+        if not cleaned:
+            raise ValueError("Edited message content cannot be empty.")
+
+        store = self.memory.get_store(companion_id)
+        orig = await asyncio.to_thread(store.get_conversation_node, node_id)
+        if orig is None:
+            raise KeyError(f"Conversation node '{node_id}' not found.")
+
+        lock_key = f"{companion_id}:{orig.session_id}"
+        async with self._get_session_lock(lock_key), self._track_turn(companion_id):
+            now = self.clock.now(companion_id)
+            now_iso = now.isoformat(timespec="seconds")
+            next_idx = await asyncio.to_thread(store.next_swipe_index, orig.swipe_group_id)
+
+            if orig.role == "user":
+                parent_state_ver: int | None = None
+                if orig.parent_node_id is not None:
+                    parent_node = await asyncio.to_thread(
+                        store.get_conversation_node, orig.parent_node_id
+                    )
+                    if parent_node is not None:
+                        parent_state_ver = parent_node.state_version
+                if parent_state_ver is None:
+                    parent_state_ver = orig.state_version
+                if parent_state_ver is not None:
+                    await self.state_manager.rollback(companion_id, parent_state_ver)
+                pre_ver = await self.state_manager.ensure_snapshot(
+                    companion_id, reason="edit_user_pre_snapshot"
+                )
+
+                edited_user = ConversationNode(
+                    node_id=f"node_user_{uuid.uuid4().hex[:10]}",
+                    parent_node_id=orig.parent_node_id,
+                    session_id=orig.session_id,
+                    scope=orig.scope,
+                    role="user",
+                    content=cleaned,
+                    swipe_group_id=orig.swipe_group_id,
+                    swipe_index=next_idx,
+                    is_active=True,
+                    state_version=pre_ver,
+                    turn_id=None,
+                    created_at=now_iso,
+                )
+                await self._persist_tree_node(
+                    companion_id, edited_user, deactivate_siblings=True
+                )
+
+                assistant_node: ConversationNode | None = None
+                trace_summary: dict[str, Any] | None = None
+                if regenerate:
+                    ancestors = (
+                        await asyncio.to_thread(store.get_path_to_node, orig.parent_node_id)
+                        if orig.parent_node_id is not None
+                        else []
+                    )
+                    history_before = [
+                        ChatMessage(role=n.role, content=n.content, turn_id=n.turn_id)
+                        for n in ancestors
+                    ]
+                    t0 = time.perf_counter()
+                    tid = f"turn_{uuid.uuid4().hex[:12]}"
+                    turn = CoalescedTurn(
+                        turn_id=tid,
+                        companion_id=companion_id,
+                        session_id=orig.session_id,
+                        scope=orig.scope,
+                        mode=mode,
+                        merged_content=cleaned,
+                        raw_msg_ids=[tid],
+                        current_time=now,
+                        elapsed_since_last_sec=0.0,
+                    )
+                    ctx = await self.pipeline.process_turn(
+                        turn,
+                        state_proposal=state_proposal,
+                        recent_messages_override=history_before,
+                    )
+                    latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    post_ver = (
+                        ctx.state_commit_result.new_version
+                        if ctx.state_commit_result is not None
+                        else pre_ver
+                    )
+                    asst_id = f"node_asst_{uuid.uuid4().hex[:10]}"
+                    assistant_node = ConversationNode(
+                        node_id=asst_id,
+                        parent_node_id=edited_user.node_id,
+                        session_id=orig.session_id,
+                        scope=orig.scope,
+                        role="assistant",
+                        content=ctx.raw_assistant_text,
+                        swipe_group_id=f"sg_{asst_id}",
+                        swipe_index=0,
+                        is_active=True,
+                        state_version=post_ver,
+                        turn_id=tid,
+                        created_at=now_iso,
+                    )
+                    await self._persist_tree_node(
+                        companion_id, assistant_node, deactivate_siblings=True
+                    )
+                    ctx.metadata["tree"] = {
+                        "user_node_id": edited_user.node_id,
+                        "assistant_node_id": assistant_node.node_id,
+                        "swipe_group_id": assistant_node.swipe_group_id,
+                        "swipe_index": 0,
+                        "state_version": post_ver,
+                    }
+                    trace = self._build_trace(ctx, latency_ms=latency_ms)
+                    self._save_trace(companion_id, tid, trace)
+                    trace_summary = {
+                        "turn_id": trace["turn_id"],
+                        "latency_ms": trace["latency_ms"],
+                        "llm_usage": trace["llm_usage"],
+                    }
+
+                cur_state = await self.state_manager.get_current(companion_id)
+                tree = await self._build_tree_payload(companion_id, orig.session_id, orig.scope)
+                return {
+                    "edited_node": edited_user.model_dump(),
+                    "assistant_node": assistant_node.model_dump() if assistant_node else None,
+                    "state": cur_state.model_dump(),
+                    "tree": tree,
+                    "trace_summary": trace_summary,
+                }
+
+            # Assistant or system node edit -> create sibling swipe preserving original
+            edited_node = ConversationNode(
+                node_id=f"node_{orig.role}_{uuid.uuid4().hex[:10]}",
+                parent_node_id=orig.parent_node_id,
+                session_id=orig.session_id,
+                scope=orig.scope,
+                role=orig.role,
+                content=cleaned,
+                swipe_group_id=orig.swipe_group_id,
+                swipe_index=next_idx,
+                is_active=True,
+                state_version=orig.state_version,
+                turn_id=orig.turn_id,
+                created_at=now_iso,
+            )
+            await self._persist_tree_node(companion_id, edited_node, deactivate_siblings=True)
+            cur_state = await self.state_manager.get_current(companion_id)
+            if orig.state_version is not None and cur_state.version != orig.state_version:
+                cur_state = await self.state_manager.rollback(companion_id, orig.state_version)
+            tree = await self._build_tree_payload(companion_id, orig.session_id, orig.scope)
+            return {
+                "edited_node": edited_node.model_dump(),
+                "assistant_node": None,
+                "state": cur_state.model_dump(),
+                "tree": tree,
+                "trace_summary": None,
+            }
+
     async def run_turn(
         self,
         *,
@@ -233,22 +853,38 @@ class CompanionServerRuntime:
         workspace_id: str | None = None,
         raw_msg_ids: list[str] | None = None,
         turn_id: str | None = None,
+        state_proposal: StateChangeProposal | None = None,
         confirm_cb: Callable[[ToolCallRequest], Awaitable[bool]] | None = None,
         on_tool_event: ToolEventCallback | None = None,
         on_text_delta: TextDeltaCallback | None = None,
     ) -> tuple[TurnContext, dict[str, Any]]:
-        """Execute a serialized companion turn and persist its X-Ray trace locally."""
+        """Execute a serialized companion turn, update Conversation Tree, and save X-Ray trace."""
         lock_key = f"{companion_id}:{session_id}"
         async with self._get_session_lock(lock_key), self._track_turn(companion_id):
             t0 = time.perf_counter()
             now = self.clock.now(companion_id)
+            now_iso = now.isoformat(timespec="seconds")
             prev_iso = self._last_turn_time.get(lock_key)
             if prev_iso is None:
                 cur_state = await self.state_manager.get_current(companion_id)
                 prev_iso = cur_state.last_interaction_at
             elapsed = self.clock.elapsed_seconds(prev_iso, now)
 
-            scope = f"workspace:{workspace_id}" if workspace_id else "character"
+            scope = self._scope_for_workspace(workspace_id)
+            store = self.memory.get_store(companion_id)
+            active_path = await asyncio.to_thread(store.get_active_path, session_id, scope)
+            recent_override: list[ChatMessage] | None = None
+            if active_path:
+                limit = self.config.memory.recent_window_turns * 2
+                recent_override = [
+                    ChatMessage(role=n.role, content=n.content, turn_id=n.turn_id)
+                    for n in active_path[-limit:]
+                ]
+
+            pre_state_version = await self.state_manager.ensure_snapshot(
+                companion_id, reason="turn_pre_snapshot"
+            )
+
             tid = turn_id or f"turn_{uuid.uuid4().hex[:12]}"
             turn = CoalescedTurn(
                 turn_id=tid,
@@ -264,12 +900,64 @@ class CompanionServerRuntime:
 
             ctx = await self.pipeline.process_turn(
                 turn,
+                state_proposal=state_proposal,
                 confirm_cb=confirm_cb,
                 on_tool_event=on_tool_event,
                 on_text_delta=on_text_delta,
+                recent_messages_override=recent_override,
             )
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            self._last_turn_time[lock_key] = now.isoformat(timespec="seconds")
+            self._last_turn_time[lock_key] = now_iso
+
+            post_state_version = (
+                ctx.state_commit_result.new_version
+                if ctx.state_commit_result is not None
+                else pre_state_version
+            )
+
+            # Append user -> assistant pair to the Conversation Tree (DAG)
+            parent_leaf_id = active_path[-1].node_id if active_path else None
+            user_node_id = f"node_user_{uuid.uuid4().hex[:10]}"
+            user_node = ConversationNode(
+                node_id=user_node_id,
+                parent_node_id=parent_leaf_id,
+                session_id=session_id,
+                scope=scope,
+                role="user",
+                content=content,
+                swipe_group_id=f"sg_{user_node_id}",
+                swipe_index=0,
+                is_active=True,
+                state_version=pre_state_version,
+                turn_id=tid,
+                created_at=now_iso,
+            )
+            await self._persist_tree_node(companion_id, user_node, deactivate_siblings=True)
+
+            asst_node_id = f"node_asst_{uuid.uuid4().hex[:10]}"
+            asst_node = ConversationNode(
+                node_id=asst_node_id,
+                parent_node_id=user_node_id,
+                session_id=session_id,
+                scope=scope,
+                role="assistant",
+                content=ctx.raw_assistant_text,
+                swipe_group_id=f"sg_{asst_node_id}",
+                swipe_index=0,
+                is_active=True,
+                state_version=post_state_version,
+                turn_id=tid,
+                created_at=now_iso,
+            )
+            await self._persist_tree_node(companion_id, asst_node, deactivate_siblings=True)
+
+            ctx.metadata["tree"] = {
+                "user_node_id": user_node_id,
+                "assistant_node_id": asst_node_id,
+                "swipe_group_id": asst_node.swipe_group_id,
+                "swipe_index": 0,
+                "state_version": post_state_version,
+            }
 
             trace = self._build_trace(ctx, latency_ms=latency_ms)
             self._save_trace(companion_id, tid, trace)
@@ -287,6 +975,8 @@ class CompanionServerRuntime:
             "elapsed_since_last_sec": ctx.turn.elapsed_since_last_sec,
             "latency_ms": latency_ms,
             "crisis_triggered": ctx.crisis_triggered,
+            "active_preset_id": bundle.active_preset_id if bundle else None,
+            "depth_injections_count": len(bundle.depth_injections) if bundle else 0,
             "llm_usage": ctx.llm_usage,
             "token_report": bundle.token_report.model_dump() if bundle else None,
             "segments": (
@@ -302,6 +992,11 @@ class CompanionServerRuntime:
                 if bundle
                 else None
             ),
+            "prefix_digests": (
+                [d.model_dump() for d in bundle.prefix_digests] if bundle else []
+            ),
+            "prefix_diff": ctx.metadata.get("prefix_diff"),
+            "tree": ctx.metadata.get("tree"),
             "recalled_memories": [r.model_dump() for r in ctx.recalled_memories],
             "triggered_lore": [e.model_dump() for e in ctx.triggered_lore],
             "tool_results": [t.model_dump() for t in ctx.tool_results],

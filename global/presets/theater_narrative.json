@@ -1,0 +1,127 @@
+{
+  "preset_id": "theater_narrative",
+  "name": "剧场叙事（RP 默认）",
+  "description": "跨模块优先级协调、反八股文学润色、禁替用户发言、多档文风开关、可选隐藏推演与 MVU 协议。",
+  "source": "builtin",
+  "default_for_mode": "rp",
+  "take_over_framework": true,
+  "merge_assistant_prefill": true,
+  "strip_cot_tags": true,
+  "sampling": {
+    "temperature": 0.85,
+    "top_p": null,
+    "top_k": null,
+    "max_tokens": null,
+    "frequency_penalty": null,
+    "presence_penalty": null,
+    "repetition_penalty": null
+  },
+  "entries": [
+    {
+      "entry_id": "priority_hierarchy",
+      "name": "跨模块优先级与工作区边界",
+      "role": "system",
+      "placement": "static_prefix",
+      "depth": 0,
+      "order": 10,
+      "enabled": true,
+      "mode_scope": [
+        "rp"
+      ],
+      "content": "[Framework Rules — Theater Narrative]\n- 指令优先级严格遵循：安全红线 > 角色卡核心设定 > 触发世界书条目 > 文风润色。\n- 当前处于独立虚构剧场工作区，严禁将虚构剧情混入现实用户记忆，禁用现实生活外部工具。",
+      "category": "core",
+      "is_marker": false
+    },
+    {
+      "entry_id": "anti_cliche_and_agency",
+      "name": "反八股与角色主体性（禁替用户发言）",
+      "role": "system",
+      "placement": "static_prefix",
+      "depth": 0,
+      "order": 20,
+      "enabled": true,
+      "mode_scope": [
+        "rp"
+      ],
+      "content": "- 保持{{char}}独立的性格立场与情绪逻辑，不无条件迎合或讨好{{user}}。\n- 严格禁止代替{{user}}说话、替{{user}}做决定或描写{{user}}的台词与内心独白。\n- 避免堆砌陈词滥调的翻译腔、重复比喻与“空气仿佛凝固”类八股句式。",
+      "category": "core",
+      "is_marker": false
+    },
+    {
+      "entry_id": "style_cinematic",
+      "name": "文风：电影感克制白描",
+      "role": "system",
+      "placement": "static_prefix",
+      "depth": 0,
+      "order": 30,
+      "enabled": true,
+      "mode_scope": [
+        "rp"
+      ],
+      "content": "[Style — Cinematic Realism]\n- 通过具体动作、环境细节、光线声响与停顿传递潜台词，少用直白情绪形容词。\n- 对白贴合人物身份与当下张力，每轮推进一个清晰的场景动作或信息增量。",
+      "category": "style",
+      "is_marker": false
+    },
+    {
+      "entry_id": "style_classical",
+      "name": "文风：古典细腻留白",
+      "role": "system",
+      "placement": "static_prefix",
+      "depth": 0,
+      "order": 35,
+      "enabled": false,
+      "mode_scope": [
+        "rp"
+      ],
+      "content": "[Style — Classical Nuance]\n- 行文偏东方古典白话与诗意留白，注重景物映衬与分寸感，克制现代网络用语。",
+      "category": "style",
+      "is_marker": false
+    },
+    {
+      "entry_id": "style_brisk_dialogue",
+      "name": "文风：轻快对白驱动",
+      "role": "system",
+      "placement": "static_prefix",
+      "depth": 0,
+      "order": 38,
+      "enabled": false,
+      "mode_scope": [
+        "rp"
+      ],
+      "content": "[Style — Brisk Dialogue]\n- 以明快的角色对话与机锋推进节奏，景物与神态描写控制在两三句以内。",
+      "category": "style",
+      "is_marker": false
+    },
+    {
+      "entry_id": "hidden_thinking_protocol",
+      "name": "隐藏推演（<thinking> 仅剥离清洗）",
+      "role": "system",
+      "placement": "static_prefix",
+      "depth": 0,
+      "order": 50,
+      "enabled": false,
+      "mode_scope": [
+        "rp"
+      ],
+      "content": "[Hidden Planning — Stripped Before Display]\n- 若需要梳理场景连续性，可在回复最开头用 <thinking>...</thinking> 做 2~3 行简短核对。\n- 系统会在展示与入库前彻底剥离 <thinking> 标签内容，正文请直接进入角色演绎。",
+      "category": "reasoning",
+      "is_marker": false
+    },
+    {
+      "entry_id": "mvu_state_protocol",
+      "name": "MVU 状态变量协议提示",
+      "role": "system",
+      "placement": "static_prefix",
+      "depth": 0,
+      "order": 60,
+      "enabled": false,
+      "mode_scope": [
+        "rp"
+      ],
+      "content": "[MVU State Discipline]\n- 若当前场景定义了结构化状态变量，仅在剧情发生明确变化时保持与当前变量值一致，严禁凭空改写未发生的数值。",
+      "category": "state",
+      "is_marker": false
+    }
+  ],
+  "metadata": {}
+}

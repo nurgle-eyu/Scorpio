@@ -1,0 +1,62 @@
+{
+  "name": "Modular Multi-Toggle Theater Preset",
+  "description": "Synthetic Type-2 high-modularity ST Preset fixture with style switches, priority rules, temporal macro auto-demotion, and exact depth=1 injection.",
+  "temperature": 0.78,
+  "top_p": 0.9,
+  "prompts": [
+    {
+      "identifier": "priority_matrix",
+      "name": "跨模块优先级规则",
+      "role": "system",
+      "category": "core",
+      "content": "[ST-Modular-Priority] 严格按 角色卡 > 世界书 > 文风 顺序协调 {{char}} 与 {{user}} 的场景。",
+      "injection_position": 0
+    },
+    {
+      "identifier": "style_noir",
+      "name": "文风开关：冷峻悬疑",
+      "role": "system",
+      "category": "style",
+      "content": "[ST-Style-Noir] 采用克制冷峻的细节白描，强调光影与停顿。",
+      "injection_position": 0
+    },
+    {
+      "identifier": "style_warm",
+      "name": "文风开关：轻盈日常",
+      "role": "system",
+      "category": "style",
+      "content": "[ST-Style-Warm] 采用轻松温暖的日常节奏。",
+      "injection_position": 0
+    },
+    {
+      "identifier": "temporal_macro_note",
+      "name": "含时间宏条目（应自动归位段3）",
+      "role": "system",
+      "category": "module",
+      "content": "[ST-Temporal-Note] 当前参考日期 {{date}} 时间 {{time}}，仅在剧情自然时呼应。",
+      "injection_position": 0
+    },
+    {
+      "identifier": "depth1_anchor",
+      "name": "Depth=1 场景锚点插楼",
+      "role": "system",
+      "category": "core",
+      "content": "[ST-Depth-1-Anchor] 记住 {{char}} 绝不替 {{user}} 发言或做决定。",
+      "injection_position": 1,
+      "injection_depth": 1,
+      "injection_order": 50
+    }
+  ],
+  "prompt_order": [
+    {
+      "character_id": 100001,
+      "order": [
+        { "identifier": "priority_matrix", "enabled": true },
+        { "identifier": "style_noir", "enabled": true },
+        { "identifier": "style_warm", "enabled": false },
+        { "identifier": "temporal_macro_note", "enabled": true },
+        { "identifier": "depth1_anchor", "enabled": true }
+      ]
+    }
+  ]
+}

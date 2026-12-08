@@ -1,0 +1,58 @@
+{
+  "name": "General Structured ST Completion Preset",
+  "description": "Synthetic Type-1 ST Completion Preset fixture covering prompts[], prompt_order[], roles, sampling params, and assistant prefill.",
+  "temperature": 0.82,
+  "top_p": 0.92,
+  "openai_max_tokens": 2048,
+  "frequency_penalty": 0.15,
+  "presence_penalty": 0.1,
+  "prompts": [
+    {
+      "identifier": "main",
+      "name": "Main Narrative Directive",
+      "role": "system",
+      "content": "[ST-General-Main] You are portraying {{char}} opposite {{user}}. Keep scenes grounded and consistent.",
+      "enabled": true
+    },
+    {
+      "identifier": "charDescription",
+      "name": "Char Description Marker",
+      "role": "system",
+      "marker": true,
+      "content": ""
+    },
+    {
+      "identifier": "chatHistory",
+      "name": "Chat History Marker",
+      "role": "system",
+      "marker": true,
+      "content": ""
+    },
+    {
+      "identifier": "disabled_extra",
+      "name": "Disabled Extra Note",
+      "role": "system",
+      "content": "[SHOULD_NOT_APPEAR_WHEN_DISABLED]",
+      "enabled": true
+    },
+    {
+      "identifier": "assistant_prefill",
+      "name": "Assistant Prefill Opener",
+      "role": "assistant",
+      "content": "雨声敲着窗沿，{{char}}微微偏过头：",
+      "enabled": true
+    }
+  ],
+  "prompt_order": [
+    {
+      "character_id": 100001,
+      "order": [
+        { "identifier": "main", "enabled": true },
+        { "identifier": "charDescription", "enabled": true },
+        { "identifier": "disabled_extra", "enabled": false },
+        { "identifier": "chatHistory", "enabled": true },
+        { "identifier": "assistant_prefill", "enabled": true }
+      ]
+    }
+  ]
+}

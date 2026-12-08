@@ -69,6 +69,50 @@ class TokenBudgetReport(BaseModel):
     trimmed_cold_memories: int = 0
 
 
+class DepthInjection(BaseModel):
+    """Message injected at exact depth from the end of recent_window (never pollutes Seg 1/2)."""
+
+    entry_id: str
+    name: str = ""
+    role: Literal["system", "user", "assistant"] = "system"
+    depth: int = Field(default=0, ge=0, le=50)
+    order: int = 100
+    content: str
+
+
+class PrefixItemDigest(BaseModel):
+    """Exact byte-level digest of one item inside Segment 1 or Segment 2."""
+
+    segment: Literal["static_prefix", "semi_static_hot"]
+    item_id: str
+    label: str
+    sha256: str
+    length: int
+
+
+class PrefixDiffEntry(BaseModel):
+    """Exact item-level change between two consecutive turns in Segment 1 or Segment 2."""
+
+    segment: Literal["static_prefix", "semi_static_hot"]
+    item_id: str
+    label: str
+    change_type: Literal["added", "removed", "modified"]
+    prev_sha256: str | None = None
+    curr_sha256: str | None = None
+    prev_len: int = 0
+    curr_len: int = 0
+
+
+class PrefixDiffReport(BaseModel):
+    """Deterministic prefix cache diff pinpointing the exact changed segment and entry."""
+
+    compared_to_turn_id: str | None = None
+    segment1_stable: bool = True
+    segment2_stable: bool = True
+    stable: bool = True
+    changed_items: list[PrefixDiffEntry] = Field(default_factory=list)
+
+
 class ContextBundle(BaseModel):
     """Strict 4-segment context ordered for maximum Prompt/KV Cache stability."""
 
@@ -77,6 +121,11 @@ class ContextBundle(BaseModel):
     dynamic_inject: str
     recent_window: list[ChatMessage] = Field(default_factory=list)
     token_report: TokenBudgetReport = Field(default_factory=TokenBudgetReport)
+    depth_injections: list[DepthInjection] = Field(default_factory=list)
+    sampling_overrides: dict[str, Any] = Field(default_factory=dict)
+    merge_assistant_prefill: bool = True
+    prefix_digests: list[PrefixItemDigest] = Field(default_factory=list)
+    active_preset_id: str | None = None
 
 
 class HotMemorySnapshot(BaseModel):
@@ -154,6 +203,40 @@ class RawMessage(BaseModel):
     role: Literal["user", "assistant", "tool", "system"]
     content: str
     tool_calls_json: str | None = None
+    created_at: str
+
+
+class ConversationNode(BaseModel):
+    """Node in the per-session Conversation Tree (DAG) supporting swipes, edits, and rollback."""
+
+    node_id: str
+    parent_node_id: str | None = None
+    session_id: str
+    scope: str = "character"
+    role: Literal["user", "assistant", "system"]
+    content: str
+    swipe_group_id: str
+    swipe_index: int = 0
+    is_active: bool = True
+    state_version: int | None = None
+    turn_id: str | None = None
+    created_at: str
+
+
+class UserActionEvent(BaseModel):
+    """Objective user interaction event (strictly factual, no reward or online RL)."""
+
+    event_id: str
+    session_id: str
+    scope: str = "character"
+    event_type: Literal[
+        "swipe_switched",
+        "rewrite_accepted",
+        "rewrite_rejected",
+        "memory_retracted",
+    ]
+    target_id: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
     created_at: str
 
 
@@ -342,8 +425,9 @@ class CharacterImportResult(BaseModel):
     name: str
     spec: str = "ccv3"
     lore_entries_count: int = 0
+    greetings_count: int = 0
     has_avatar: bool = False
-    skills_count: int = 0
+    skills_count: int = 1
     warnings: list[str] = Field(default_factory=list)
 
 

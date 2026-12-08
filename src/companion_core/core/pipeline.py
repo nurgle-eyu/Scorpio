@@ -18,6 +18,7 @@ from companion_core.core.types import (
     InteractionMode,
     LoreEntry,
     OutputBubble,
+    PrefixItemDigest,
     StateChangeProposal,
     ToolCallRequest,
     ToolSchema,
@@ -25,9 +26,12 @@ from companion_core.core.types import (
     TurnContext,
     VerifiedToolResult,
 )
-from companion_core.llm.context_assembler import ContextAssembler
+from companion_core.llm.context_assembler import ContextAssembler, compute_prefix_diff
 from companion_core.mcp.bridge import enforce_tool_truthfulness
 from companion_core.memory.engine import LocalMemoryEngine
+from companion_core.presets.builtin_presets import PresetManager
+from companion_core.presets.cot_cleaner import strip_cot_tags
+from companion_core.presets.schema import PresetBundle
 from companion_core.safety.crisis_guard import MentalCrisisGuardMiddleware
 from companion_core.safety.memory_guard import PromptInjectionGuard, wrap_memory_context
 
@@ -85,6 +89,7 @@ class CompanionPipeline:
         mcp_bridge: MCPBridge | None = None,
         crisis_guard: MentalCrisisGuardMiddleware | None = None,
         confirm_cb: Callable[[ToolCallRequest], Awaitable[bool]] | None = None,
+        preset_manager: PresetManager | None = None,
     ) -> None:
         self.config = config
         self.memory = memory_engine
@@ -97,6 +102,8 @@ class CompanionPipeline:
         self.mcp_bridge = mcp_bridge
         self.crisis_guard = crisis_guard
         self.default_confirm_cb = confirm_cb
+        self.preset_manager = preset_manager
+        self._last_prefix_digests: dict[tuple[str, str], tuple[str, list[PrefixItemDigest]]] = {}
 
     def add_middleware(self, hook: MiddlewareHook) -> None:
         self.middlewares.append(hook)
@@ -341,6 +348,8 @@ class CompanionPipeline:
         confirm_cb: Callable[[ToolCallRequest], Awaitable[bool]] | None = None,
         on_tool_event: ToolEventCallback | None = None,
         on_text_delta: TextDeltaCallback | None = None,
+        preset_override: PresetBundle | None = None,
+        recent_messages_override: Sequence[ChatMessage] | None = None,
     ) -> TurnContext:
         """Run a full 8-stage turn end-to-end (sync reply + commit)."""
         ctx = TurnContext(
@@ -404,14 +413,23 @@ class CompanionPipeline:
         await self._run_stage("before_context_assemble", ctx)
 
         # Stage 5: before_llm_request
-        recent_msgs = [
-            ChatMessage(
-                role=m.role,
-                content=m.content,
-                turn_id=m.turn_id,
+        if recent_messages_override is not None:
+            recent_msgs = list(recent_messages_override)
+        else:
+            recent_msgs = [
+                ChatMessage(
+                    role=m.role,
+                    content=m.content,
+                    turn_id=m.turn_id,
+                )
+                for m in recent_raw
+            ]
+
+        active_preset: PresetBundle | None = preset_override
+        if active_preset is None and self.preset_manager is not None:
+            active_preset = self.preset_manager.resolve_active_preset(
+                turn.companion_id, turn.mode
             )
-            for m in recent_raw
-        ]
 
         dynamic_hints_parts: list[str] = []
         if self.character_engine is not None and turn.mode == InteractionMode.CHAT:
@@ -438,7 +456,33 @@ class CompanionPipeline:
             constant_lore=constant_lore,
             triggered_lore=ctx.triggered_lore,
             dynamic_hints="\n\n".join(dynamic_hints_parts),
+            preset=active_preset,
         )
+
+        # Exact item-level Prefix Diff diagnostics for Segments 1 & 2
+        diff_key = (turn.companion_id, turn.session_id)
+        prev_record = self._last_prefix_digests.get(diff_key)
+        if prev_record is not None:
+            prev_turn_id, prev_digests = prev_record
+            prefix_diff = compute_prefix_diff(
+                prev_digests,
+                ctx.context_bundle.prefix_digests,
+                compared_to_turn_id=prev_turn_id,
+            )
+        else:
+            prefix_diff = compute_prefix_diff(
+                ctx.context_bundle.prefix_digests,
+                ctx.context_bundle.prefix_digests,
+                compared_to_turn_id=None,
+            )
+        ctx.metadata["prefix_diff"] = prefix_diff.model_dump()
+        if active_preset is not None:
+            ctx.metadata["active_preset_id"] = active_preset.preset_id
+        self._last_prefix_digests[diff_key] = (
+            turn.turn_id,
+            list(ctx.context_bundle.prefix_digests),
+        )
+
         await self._run_stage("before_llm_request", ctx)
 
         # LLM Streaming + Stage 6 (on_tool_call)
@@ -460,6 +504,14 @@ class CompanionPipeline:
             )
             ctx.raw_assistant_text = "".join(model_chunks)
 
+        # Strip-only CoT cleaning (<thinking>/<cot>): 0 residue in reply, DB, or memory
+        cot_stripped = False
+        if active_preset is None or active_preset.strip_cot_tags:
+            cleaned_cot_text, cot_stripped = strip_cot_tags(ctx.raw_assistant_text)
+            if cot_stripped:
+                ctx.raw_assistant_text = cleaned_cot_text
+                ctx.metadata["cot_stripped"] = True
+
         # G1: Enforce tool truthfulness (zero false success claims)
         verified_text, g1_corrected = enforce_tool_truthfulness(
             ctx.raw_assistant_text,
@@ -478,8 +530,8 @@ class CompanionPipeline:
             ctx.raw_assistant_text = safe_text
             ctx.metadata["g4_secret_redacted"] = True
 
-        # Both guards inspect the whole reply, including matches split across model chunks.
-        if on_text_delta is not None and not (g1_corrected or g4_redacted):
+        # Guards & CoT stripper inspect the whole reply, including tags split across chunks.
+        if on_text_delta is not None and not (cot_stripped or g1_corrected or g4_redacted):
             for chunk in model_chunks:
                 if chunk:
                     await on_text_delta(chunk)

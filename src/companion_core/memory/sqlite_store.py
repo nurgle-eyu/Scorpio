@@ -15,10 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from companion_core.core.types import (
+    ConversationNode,
     MemoryEdgeRecord,
     MemoryItemRecord,
     RawMessage,
     RecalledMemory,
+    UserActionEvent,
 )
 from companion_core.memory.anti_junk import text_similarity
 from companion_core.memory.lifecycle import reconsolidate_clarity
@@ -102,6 +104,41 @@ CREATE TABLE IF NOT EXISTS maintenance_runs (
     summary_json    TEXT NOT NULL,
     created_at      TEXT NOT NULL
 );
+
+-- 8. 对话树节点表 (v0.3 DAG：支持多开场白、Swipe 重生成、编辑楼层与分支状态回滚)
+CREATE TABLE IF NOT EXISTS conversation_nodes (
+    node_id         TEXT PRIMARY KEY,
+    parent_node_id  TEXT,
+    session_id      TEXT NOT NULL,
+    scope           TEXT NOT NULL DEFAULT 'character',
+    role            TEXT NOT NULL,
+    content         TEXT NOT NULL,
+    swipe_group_id  TEXT NOT NULL,
+    swipe_index     INTEGER NOT NULL DEFAULT 0,
+    is_active       INTEGER NOT NULL DEFAULT 1,
+    state_version   INTEGER,
+    turn_id         TEXT,
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conv_nodes_session_scope
+    ON conversation_nodes(session_id, scope, created_at);
+CREATE INDEX IF NOT EXISTS idx_conv_nodes_parent
+    ON conversation_nodes(parent_node_id);
+CREATE INDEX IF NOT EXISTS idx_conv_nodes_swipe_group
+    ON conversation_nodes(swipe_group_id, swipe_index);
+
+-- 9. 客观用户交互事件表 (仅客观记录，不做 Reward 解释与在线 RL)
+CREATE TABLE IF NOT EXISTS user_action_events (
+    event_id        TEXT PRIMARY KEY,
+    session_id      TEXT NOT NULL,
+    scope           TEXT NOT NULL DEFAULT 'character',
+    event_type      TEXT NOT NULL,
+    target_id       TEXT,
+    payload_json    TEXT NOT NULL DEFAULT '{}',
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_action_events_session
+    ON user_action_events(session_id, created_at);
 """
 
 
@@ -866,3 +903,291 @@ class SQLiteMemoryStore:
                 "SELECT * FROM maintenance_runs ORDER BY created_at ASC"
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # v0.3 Conversation Tree (DAG) & Objective User Action Events
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_conv_node(row: sqlite3.Row) -> ConversationNode:
+        return ConversationNode(
+            node_id=row["node_id"],
+            parent_node_id=row["parent_node_id"],
+            session_id=row["session_id"],
+            scope=row["scope"],
+            role=row["role"],
+            content=row["content"],
+            swipe_group_id=row["swipe_group_id"],
+            swipe_index=int(row["swipe_index"]),
+            is_active=bool(row["is_active"]),
+            state_version=(
+                int(row["state_version"]) if row["state_version"] is not None else None
+            ),
+            turn_id=row["turn_id"],
+            created_at=row["created_at"],
+        )
+
+    def insert_conversation_node(
+        self, node: ConversationNode, *, deactivate_siblings: bool = False
+    ) -> None:
+        with self._connect() as conn:
+            if deactivate_siblings and node.is_active:
+                if node.parent_node_id is None:
+                    conn.execute(
+                        """
+                        UPDATE conversation_nodes
+                        SET is_active = 0
+                        WHERE session_id = ? AND scope = ?
+                          AND parent_node_id IS NULL AND node_id != ?
+                        """,
+                        (node.session_id, node.scope, node.node_id),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE conversation_nodes
+                        SET is_active = 0
+                        WHERE session_id = ? AND scope = ?
+                          AND parent_node_id = ? AND node_id != ?
+                        """,
+                        (node.session_id, node.scope, node.parent_node_id, node.node_id),
+                    )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO conversation_nodes
+                    (node_id, parent_node_id, session_id, scope, role, content,
+                     swipe_group_id, swipe_index, is_active, state_version, turn_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    node.node_id,
+                    node.parent_node_id,
+                    node.session_id,
+                    node.scope,
+                    node.role,
+                    node.content,
+                    node.swipe_group_id,
+                    node.swipe_index,
+                    1 if node.is_active else 0,
+                    node.state_version,
+                    node.turn_id,
+                    node.created_at,
+                ),
+            )
+            conn.commit()
+
+    def get_conversation_node(self, node_id: str) -> ConversationNode | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM conversation_nodes WHERE node_id = ?", (node_id,)
+            ).fetchone()
+        return self._row_to_conv_node(row) if row is not None else None
+
+    def list_conversation_nodes(
+        self, session_id: str, scope: str = "character"
+    ) -> list[ConversationNode]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM conversation_nodes
+                WHERE session_id = ? AND scope = ?
+                ORDER BY created_at ASC, swipe_index ASC, rowid ASC
+                """,
+                (session_id, scope),
+            ).fetchall()
+        return [self._row_to_conv_node(r) for r in rows]
+
+    def list_swipe_siblings(self, swipe_group_id: str) -> list[ConversationNode]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM conversation_nodes
+                WHERE swipe_group_id = ?
+                ORDER BY swipe_index ASC, created_at ASC
+                """,
+                (swipe_group_id,),
+            ).fetchall()
+        return [self._row_to_conv_node(r) for r in rows]
+
+    def next_swipe_index(self, swipe_group_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT MAX(swipe_index) AS max_idx "
+                "FROM conversation_nodes WHERE swipe_group_id = ?",
+                (swipe_group_id,),
+            ).fetchone()
+        if row is None or row["max_idx"] is None:
+            return 0
+        return int(row["max_idx"]) + 1
+
+    def get_active_path(
+        self, session_id: str, scope: str = "character"
+    ) -> list[ConversationNode]:
+        """Follow active nodes from root to active leaf for `(session_id, scope)`."""
+        nodes = self.list_conversation_nodes(session_id, scope)
+        if not nodes:
+            return []
+        children_by_parent: dict[str | None, list[ConversationNode]] = {}
+        for n in nodes:
+            children_by_parent.setdefault(n.parent_node_id, []).append(n)
+
+        roots = children_by_parent.get(None, [])
+        active_root = next((r for r in roots if r.is_active), None)
+        if active_root is None:
+            return []
+
+        path: list[ConversationNode] = [active_root]
+        visited: set[str] = {active_root.node_id}
+        curr = active_root
+        while True:
+            kids = children_by_parent.get(curr.node_id, [])
+            next_active = next((k for k in kids if k.is_active and k.node_id not in visited), None)
+            if next_active is None:
+                break
+            path.append(next_active)
+            visited.add(next_active.node_id)
+            curr = next_active
+        return path
+
+    def get_path_to_node(self, node_id: str) -> list[ConversationNode]:
+        """Return ordered ancestor path `[root, ..., node]` for `node_id`."""
+        chain: list[ConversationNode] = []
+        visited: set[str] = set()
+        curr = self.get_conversation_node(node_id)
+        while curr is not None and curr.node_id not in visited:
+            chain.append(curr)
+            visited.add(curr.node_id)
+            curr = (
+                self.get_conversation_node(curr.parent_node_id)
+                if curr.parent_node_id is not None
+                else None
+            )
+        chain.reverse()
+        return chain
+
+    def activate_node_branch(
+        self,
+        session_id: str,
+        scope: str,
+        target_node_id: str,
+        *,
+        make_leaf: bool | None = None,
+    ) -> list[ConversationNode]:
+        """Activate the branch containing `target_node_id` and return the new active path.
+
+        If `target_node_id` is already active and has active children (an ancestor of the
+        current tip), or `make_leaf=True`, deactivate its direct children so the active tip
+        rewinds precisely to `target_node_id`.
+        """
+        target = self.get_conversation_node(target_node_id)
+        if target is None or target.session_id != session_id or target.scope != scope:
+            raise KeyError(
+                f"Conversation node '{target_node_id}' not found in ({session_id}, {scope})."
+            )
+
+        chain = self.get_path_to_node(target_node_id)
+        with self._connect() as conn:
+            has_active_child = (
+                conn.execute(
+                    """
+                    SELECT 1 FROM conversation_nodes
+                    WHERE session_id = ? AND scope = ? AND parent_node_id = ? AND is_active = 1
+                    LIMIT 1
+                    """,
+                    (session_id, scope, target_node_id),
+                ).fetchone()
+                is not None
+            )
+            should_truncate = (
+                make_leaf if make_leaf is not None else (target.is_active and has_active_child)
+            )
+
+            for node in chain:
+                if node.parent_node_id is None:
+                    conn.execute(
+                        """
+                        UPDATE conversation_nodes
+                        SET is_active = 0
+                        WHERE session_id = ? AND scope = ? AND parent_node_id IS NULL
+                        """,
+                        (session_id, scope),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE conversation_nodes
+                        SET is_active = 0
+                        WHERE session_id = ? AND scope = ? AND parent_node_id = ?
+                        """,
+                        (session_id, scope, node.parent_node_id),
+                    )
+                conn.execute(
+                    "UPDATE conversation_nodes SET is_active = 1 WHERE node_id = ?",
+                    (node.node_id,),
+                )
+
+            if should_truncate:
+                conn.execute(
+                    """
+                    UPDATE conversation_nodes
+                    SET is_active = 0
+                    WHERE session_id = ? AND scope = ? AND parent_node_id = ?
+                    """,
+                    (session_id, scope, target_node_id),
+                )
+            conn.commit()
+
+        return self.get_active_path(session_id, scope)
+
+    def insert_user_action_event(self, event: UserActionEvent) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO user_action_events
+                    (event_id, session_id, scope, event_type, target_id, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event.event_id,
+                    event.session_id,
+                    event.scope,
+                    event.event_type,
+                    event.target_id,
+                    json.dumps(event.payload, ensure_ascii=False),
+                    event.created_at,
+                ),
+            )
+            conn.commit()
+
+    def list_user_action_events(
+        self,
+        *,
+        session_id: str | None = None,
+        event_type: str | None = None,
+    ) -> list[UserActionEvent]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if event_type is not None:
+            clauses.append("event_type = ?")
+            params.append(event_type)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM user_action_events {where} ORDER BY created_at ASC, rowid ASC",
+                params,
+            ).fetchall()
+        return [
+            UserActionEvent(
+                event_id=r["event_id"],
+                session_id=r["session_id"],
+                scope=r["scope"],
+                event_type=r["event_type"],
+                target_id=r["target_id"],
+                payload=json.loads(r["payload_json"] or "{}"),
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]

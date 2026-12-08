@@ -1,8 +1,11 @@
-"""Prompt Cache 4-segment ContextBundle assembler (docs/01 section 5.6)."""
+"""Prompt Cache 4-segment ContextBundle assembler with Preset & Prefix Diff support."""
 
 from __future__ import annotations
 
+import hashlib
+import re
 from collections.abc import Sequence
+from typing import Literal
 
 from companion_core.character.persona_engine import DE_AI_SKILL_BLOCK
 from companion_core.config import AppConfig
@@ -12,12 +15,18 @@ from companion_core.core.types import (
     CoalescedTurn,
     CompanionState,
     ContextBundle,
+    DepthInjection,
     HotMemorySnapshot,
     InteractionMode,
     LoreEntry,
+    PrefixDiffEntry,
+    PrefixDiffReport,
+    PrefixItemDigest,
     RecalledMemory,
     TokenBudgetReport,
 )
+from companion_core.presets.compiler import PresetCompiler
+from companion_core.presets.schema import PresetBundle
 from companion_core.safety.memory_guard import wrap_memory_context
 
 _MODE_GUIDELINES: dict[InteractionMode, str] = {
@@ -39,6 +48,9 @@ _MODE_GUIDELINES: dict[InteractionMode, str] = {
     ),
 }
 
+_SOUL_HEADER_RE = re.compile(r"^#\s*SOUL\s*[—–-]\s*(.+)$", re.MULTILINE)
+_NAME_LINE_RE = re.compile(r"[-*]\s*(?:名字|称呼|姓名)[：:]\s*([^\n，。,；;（）()]+)")
+
 
 def estimate_tokens(text: str) -> int:
     """Fast deterministic token estimator for mixed Chinese/English text."""
@@ -47,6 +59,99 @@ def estimate_tokens(text: str) -> int:
     cjk_chars = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
     other_chars = len(text) - cjk_chars
     return max(1, int(cjk_chars * 1.15 + other_chars * 0.35))
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _extract_char_name(soul_md: str, fallback: str) -> str:
+    m = _NAME_LINE_RE.search(soul_md)
+    if m and m.group(1).strip():
+        return m.group(1).strip()
+    h = _SOUL_HEADER_RE.search(soul_md)
+    if h and h.group(1).strip():
+        return h.group(1).strip()
+    return fallback
+
+
+def _extract_user_name(user_md: str, fallback: str = "用户") -> str:
+    m = _NAME_LINE_RE.search(user_md)
+    if m and m.group(1).strip():
+        return m.group(1).strip()
+    return fallback
+
+
+def compute_prefix_diff(
+    prev_digests: Sequence[PrefixItemDigest],
+    curr_digests: Sequence[PrefixItemDigest],
+    *,
+    compared_to_turn_id: str | None = None,
+) -> PrefixDiffReport:
+    """Compute exact item-level diff for Segment 1 and Segment 2 across consecutive turns."""
+    curr_map: dict[tuple[str, str], PrefixItemDigest] = {
+        (d.segment, d.item_id): d for d in curr_digests
+    }
+
+    changed: list[PrefixDiffEntry] = []
+    seen: set[tuple[str, str]] = set()
+
+    for d in prev_digests:
+        key = (d.segment, d.item_id)
+        seen.add(key)
+        curr = curr_map.get(key)
+        if curr is None:
+            changed.append(
+                PrefixDiffEntry(
+                    segment=d.segment,
+                    item_id=d.item_id,
+                    label=d.label,
+                    change_type="removed",
+                    prev_sha256=d.sha256,
+                    curr_sha256=None,
+                    prev_len=d.length,
+                    curr_len=0,
+                )
+            )
+        elif curr.sha256 != d.sha256:
+            changed.append(
+                PrefixDiffEntry(
+                    segment=d.segment,
+                    item_id=d.item_id,
+                    label=curr.label,
+                    change_type="modified",
+                    prev_sha256=d.sha256,
+                    curr_sha256=curr.sha256,
+                    prev_len=d.length,
+                    curr_len=curr.length,
+                )
+            )
+
+    for d in curr_digests:
+        key = (d.segment, d.item_id)
+        if key not in seen:
+            changed.append(
+                PrefixDiffEntry(
+                    segment=d.segment,
+                    item_id=d.item_id,
+                    label=d.label,
+                    change_type="added",
+                    prev_sha256=None,
+                    curr_sha256=d.sha256,
+                    prev_len=0,
+                    curr_len=d.length,
+                )
+            )
+
+    seg1_stable = not any(c.segment == "static_prefix" for c in changed)
+    seg2_stable = not any(c.segment == "semi_static_hot" for c in changed)
+    return PrefixDiffReport(
+        compared_to_turn_id=compared_to_turn_id,
+        segment1_stable=seg1_stable,
+        segment2_stable=seg2_stable,
+        stable=seg1_stable and seg2_stable,
+        changed_items=changed,
+    )
 
 
 class ContextAssembler:
@@ -66,61 +171,207 @@ class ContextAssembler:
         constant_lore: Sequence[LoreEntry] = (),
         triggered_lore: Sequence[LoreEntry] = (),
         dynamic_hints: str = "",
+        preset: PresetBundle | None = None,
+        char_name: str | None = None,
+        user_name: str | None = None,
     ) -> ContextBundle:
         """Build a 4-segment ContextBundle with guaranteed prefix cache byte stability."""
+        digests: list[PrefixItemDigest] = []
+        static_parts: list[str] = []
+        semi_parts: list[str] = []
+
+        def _add_prefix_part(
+            segment: Literal["static_prefix", "semi_static_hot"],
+            item_id: str,
+            label: str,
+            text: str,
+        ) -> None:
+            cleaned = text.strip()
+            if not cleaned:
+                return
+            if segment == "static_prefix":
+                static_parts.append(cleaned)
+            else:
+                semi_parts.append(cleaned)
+            digests.append(
+                PrefixItemDigest(
+                    segment=segment,
+                    item_id=item_id,
+                    label=label,
+                    sha256=_sha256_text(cleaned),
+                    length=len(cleaned),
+                )
+            )
+
+        compiled_preset = None
+        if preset is not None:
+            resolved_char = char_name or _extract_char_name(hot.soul_md, turn.companion_id)
+            resolved_user = user_name or _extract_user_name(hot.user_md, "用户")
+            compiled_preset = PresetCompiler.compile(
+                preset,
+                mode=turn.mode,
+                char_name=resolved_char,
+                user_name=resolved_user,
+                current_time=turn.current_time,
+            )
+
         # [Segment 1] Completely static prefix — NEVER includes timestamps, state, or cold recall.
         char_strategy = self.config.features.character_strategy
-        static_parts: list[str] = []
-        if char_strategy == "raw_persona" and turn.mode == InteractionMode.CHAT:
-            static_parts.append(
-                "[Framework Rules — Basic Companion Mode]\n"
-                "- 扮演给定角色与用户对话，绝不编造未执行成功的外部工具操作。"
-            )
+        use_custom_takeover = (
+            compiled_preset is not None
+            and compiled_preset.take_over_framework
+            and compiled_preset.source != "builtin"
+        )
+        use_builtin_preset = (
+            compiled_preset is not None
+            and compiled_preset.take_over_framework
+            and compiled_preset.source == "builtin"
+            and not (char_strategy == "raw_persona" and turn.mode == InteractionMode.CHAT)
+        )
+
+        if use_custom_takeover and compiled_preset is not None:
+            # Imported/custom preset takes over framework rules cleanly (no legacy _MODE_GUIDELINES)
+            for blk in compiled_preset.static_blocks:
+                _add_prefix_part(
+                    "static_prefix",
+                    f"preset:{compiled_preset.preset_id}:{blk.entry_id}",
+                    f"Preset: {blk.name}",
+                    blk.content,
+                )
             if hot.soul_md.strip():
-                static_parts.append(hot.soul_md.strip())
-        else:
-            static_parts.append(_MODE_GUIDELINES[turn.mode])
-            if hot.soul_md.strip():
-                static_parts.append(hot.soul_md.strip())
-            if hot.voice_anchors_md.strip() and turn.mode == InteractionMode.CHAT:
-                static_parts.append(hot.voice_anchors_md.strip())
-            if char_strategy == "skill_injected" and turn.mode == InteractionMode.CHAT:
-                static_parts.append(DE_AI_SKILL_BLOCK)
-            for skill_md in hot.custom_skills_md:
+                _add_prefix_part("static_prefix", "soul_md", "SOUL.md", hot.soul_md)
+            for idx, skill_md in enumerate(hot.custom_skills_md):
                 if skill_md.strip():
-                    static_parts.append(skill_md.strip())
-        if self.config.features.character_lorebook and constant_lore:
-            lore_text = "\n\n".join(
-                f"[Constant Lore: {e.title or e.entry_id}]\n{e.content.strip()}"
-                for e in constant_lore
-                if e.content.strip()
+                    _add_prefix_part(
+                        "static_prefix",
+                        f"custom_skill:{idx}",
+                        f"Custom Skill #{idx + 1}",
+                        skill_md,
+                    )
+        elif use_builtin_preset and compiled_preset is not None:
+            for blk in compiled_preset.static_blocks:
+                _add_prefix_part(
+                    "static_prefix",
+                    f"preset:{compiled_preset.preset_id}:{blk.entry_id}",
+                    f"Preset: {blk.name}",
+                    blk.content,
+                )
+            if hot.soul_md.strip():
+                _add_prefix_part("static_prefix", "soul_md", "SOUL.md", hot.soul_md)
+            if hot.voice_anchors_md.strip() and turn.mode == InteractionMode.CHAT:
+                _add_prefix_part(
+                    "static_prefix",
+                    "voice_anchors_md",
+                    "skills/voice_anchors.md",
+                    hot.voice_anchors_md,
+                )
+            if char_strategy == "skill_injected" and turn.mode == InteractionMode.CHAT:
+                _add_prefix_part(
+                    "static_prefix",
+                    "de_ai_skill_block",
+                    "De-AI Skill Block",
+                    DE_AI_SKILL_BLOCK,
+                )
+            for idx, skill_md in enumerate(hot.custom_skills_md):
+                if skill_md.strip():
+                    _add_prefix_part(
+                        "static_prefix",
+                        f"custom_skill:{idx}",
+                        f"Custom Skill #{idx + 1}",
+                        skill_md,
+                    )
+        elif char_strategy == "raw_persona" and turn.mode == InteractionMode.CHAT:
+            _add_prefix_part(
+                "static_prefix",
+                "framework_rules:raw_persona",
+                "Framework Rules (raw_persona)",
+                "[Framework Rules — Basic Companion Mode]\n"
+                "- 扮演给定角色与用户对话，绝不编造未执行成功的外部工具操作。",
             )
-            if lore_text:
-                static_parts.append(lore_text)
+            if hot.soul_md.strip():
+                _add_prefix_part("static_prefix", "soul_md", "SOUL.md", hot.soul_md)
+        else:
+            _add_prefix_part(
+                "static_prefix",
+                f"framework_rules:{turn.mode.value}",
+                f"Framework Rules ({turn.mode.value})",
+                _MODE_GUIDELINES[turn.mode],
+            )
+            if compiled_preset is not None:
+                for blk in compiled_preset.static_blocks:
+                    _add_prefix_part(
+                        "static_prefix",
+                        f"preset:{compiled_preset.preset_id}:{blk.entry_id}",
+                        f"Preset: {blk.name}",
+                        blk.content,
+                    )
+            if hot.soul_md.strip():
+                _add_prefix_part("static_prefix", "soul_md", "SOUL.md", hot.soul_md)
+            if hot.voice_anchors_md.strip() and turn.mode == InteractionMode.CHAT:
+                _add_prefix_part(
+                    "static_prefix",
+                    "voice_anchors_md",
+                    "skills/voice_anchors.md",
+                    hot.voice_anchors_md,
+                )
+            if char_strategy == "skill_injected" and turn.mode == InteractionMode.CHAT:
+                _add_prefix_part(
+                    "static_prefix",
+                    "de_ai_skill_block",
+                    "De-AI Skill Block",
+                    DE_AI_SKILL_BLOCK,
+                )
+            for idx, skill_md in enumerate(hot.custom_skills_md):
+                if skill_md.strip():
+                    _add_prefix_part(
+                        "static_prefix",
+                        f"custom_skill:{idx}",
+                        f"Custom Skill #{idx + 1}",
+                        skill_md,
+                    )
+
+        if self.config.features.character_lorebook and constant_lore:
+            for e in constant_lore:
+                if e.content.strip():
+                    _add_prefix_part(
+                        "static_prefix",
+                        f"constant_lore:{e.entry_id}",
+                        f"Constant Lore: {e.title or e.entry_id}",
+                        f"[Constant Lore: {e.title or e.entry_id}]\n{e.content.strip()}",
+                    )
         static_prefix = "\n\n".join(static_parts)
 
         # [Segment 2] Semi-static hot tier — only changes on Flush/Dream/manual edit.
-        semi_parts: list[str] = []
         if self.config.features.global_memory_shared and hot.user_global_md.strip():
-            semi_parts.append(hot.user_global_md.strip())
+            _add_prefix_part(
+                "semi_static_hot", "user_global_md", "USER_GLOBAL.md", hot.user_global_md
+            )
         if hot.user_md.strip():
-            semi_parts.append(hot.user_md.strip())
+            _add_prefix_part("semi_static_hot", "user_md", "USER.md", hot.user_md)
         if (
             turn.mode in (InteractionMode.WRITING, InteractionMode.RP)
             and hot.canon_sheet_md.strip()
         ):
-            semi_parts.append(hot.canon_sheet_md.strip())
+            _add_prefix_part(
+                "semi_static_hot", "canon_sheet_md", "canon_sheet.md", hot.canon_sheet_md
+            )
         elif self.config.memory.strategy == "r1_observational":
             if hot.observations_md.strip():
-                semi_parts.append(hot.observations_md.strip())
+                _add_prefix_part(
+                    "semi_static_hot", "observations_md", "observations.md", hot.observations_md
+                )
             elif hot.memory_md.strip():
-                semi_parts.append(hot.memory_md.strip())
+                _add_prefix_part("semi_static_hot", "memory_md", "MEMORY.md", hot.memory_md)
         elif hot.memory_md.strip():
-            semi_parts.append(hot.memory_md.strip())
+            _add_prefix_part("semi_static_hot", "memory_md", "MEMORY.md", hot.memory_md)
         semi_static_hot = "\n\n".join(semi_parts)
 
         # [Segment 3] Dynamic per-turn injection — strictly placed AFTER segments 1 & 2.
         dynamic_parts: list[str] = []
+        if compiled_preset is not None:
+            for blk in compiled_preset.dynamic_blocks:
+                dynamic_parts.append(blk.content)
+
         if self.config.features.temporal_awareness:
             elapsed_label = VirtualClock.format_elapsed_zh(turn.elapsed_since_last_sec)
             dynamic_parts.append(
@@ -211,7 +462,11 @@ class ContextAssembler:
             window.pop(0)
             trimmed_recent += 1
 
-        recent_tokens = sum(estimate_tokens(m.content) for m in window)
+        depth_injections: list[DepthInjection] = (
+            list(compiled_preset.depth_injections) if compiled_preset is not None else []
+        )
+        depth_tokens = sum(estimate_tokens(d.content) for d in depth_injections)
+        recent_tokens = sum(estimate_tokens(m.content) for m in window) + depth_tokens
         total_tokens = static_tokens + semi_tokens + dynamic_tokens + recent_tokens
 
         return ContextBundle(
@@ -229,4 +484,13 @@ class ContextAssembler:
                 trimmed_recent_messages=trimmed_recent,
                 trimmed_cold_memories=trimmed_cold,
             ),
+            depth_injections=depth_injections,
+            sampling_overrides=(
+                dict(compiled_preset.sampling_overrides) if compiled_preset is not None else {}
+            ),
+            merge_assistant_prefill=(
+                compiled_preset.merge_assistant_prefill if compiled_preset is not None else True
+            ),
+            prefix_digests=digests,
+            active_preset_id=(compiled_preset.preset_id if compiled_preset is not None else None),
         )

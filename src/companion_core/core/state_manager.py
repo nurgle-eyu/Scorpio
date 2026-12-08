@@ -66,6 +66,55 @@ class LocalStateManager:
         store = self.memory.get_store(companion_id)
         return await asyncio.to_thread(store.list_state_snapshots)
 
+    async def ensure_snapshot(
+        self, companion_id: str, reason: str = "baseline_snapshot"
+    ) -> int:
+        """Ensure a persisted snapshot exists for the current state and return its version."""
+        async with self._get_lock(companion_id):
+            current = await asyncio.to_thread(self._read_state_sync, companion_id)
+            store = self.memory.get_store(companion_id)
+            if current.version > 0:
+                existing = await asyncio.to_thread(store.get_state_snapshot, current.version)
+                if existing is not None:
+                    return current.version
+
+            now_iso = self.clock.now_iso(companion_id)
+            updated = current.model_copy(deep=True)
+            updated.updated_at = updated.updated_at or now_iso
+            provisional_json = updated.model_dump_json(indent=2)
+            new_version = await asyncio.to_thread(
+                store.insert_state_snapshot,
+                state_json=provisional_json,
+                trigger_turn_id=None,
+                reason=reason,
+                created_at=now_iso,
+            )
+            updated.version = new_version
+            final_json = updated.model_dump_json(indent=2)
+            await asyncio.to_thread(
+                store.insert_state_snapshot,
+                state_json=final_json,
+                trigger_turn_id=None,
+                reason=reason,
+                created_at=now_iso,
+                explicit_version=new_version,
+            )
+            await asyncio.to_thread(
+                self.bundle.append_archive_record,
+                companion_id,
+                "state_snapshots",
+                {
+                    "version": new_version,
+                    "state_json": final_json,
+                    "trigger_turn_id": None,
+                    "reason": reason,
+                    "created_at": now_iso,
+                },
+            )
+            state_path = self.bundle.state_file_path(companion_id)
+            await asyncio.to_thread(_atomic_write_text, state_path, final_json)
+            return new_version
+
     async def propose_and_commit(
         self,
         companion_id: str,

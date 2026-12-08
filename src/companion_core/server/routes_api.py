@@ -29,6 +29,7 @@ from companion_core.character.profile_codec import (
     write_companion_profile,
 )
 from companion_core.core.types import InteractionMode
+from companion_core.presets.st_importer import MAX_PRESET_BYTES, PresetImportError
 from companion_core.safety.sandbox import SandboxViolationError, validate_identifier
 from companion_core.server.auth import AuthRegistry, authenticate_http_request
 from companion_core.server.model_settings import (
@@ -96,6 +97,41 @@ class TimeTravelRequest(BaseModel):
     offset_seconds: float | None = None
     fixed_time: str | None = None
     reset: bool = False
+
+
+class PresetEntryUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    depth: int | None = Field(default=None, ge=0, le=50)
+    order: int | None = None
+    content: str | None = None
+    placement: Literal["static_prefix", "dynamic_inject", "depth_message"] | None = None
+
+
+class ActivePresetRequest(BaseModel):
+    mode: InteractionMode
+    preset_id: str
+
+
+class SelectGreetingRequest(BaseModel):
+    greeting_index: int = Field(ge=0)
+    session_id: str = "default"
+    workspace_id: str | None = None
+
+
+class SwipeNodeRequest(BaseModel):
+    action: Literal["switch", "regenerate"] = "switch"
+    swipe_index: int | None = Field(default=None, ge=0)
+    mode: InteractionMode = InteractionMode.RP
+
+
+class EditNodeRequest(BaseModel):
+    content: str
+    mode: InteractionMode = InteractionMode.RP
+    regenerate: bool = True
+
+
+class ActivateBranchRequest(BaseModel):
+    make_leaf: bool | None = None
 
 
 def _validate_id_or_400(raw: str, label: str) -> str:
@@ -465,6 +501,7 @@ async def http_chat(companion_id: str, body: ChatRequest, request: Request) -> d
         "bubbles": [b.model_dump() for b in ctx.output_bubbles],
         "crisis_triggered": ctx.crisis_triggered,
         "tool_results": [r.model_dump() for r in ctx.tool_results],
+        "tree": trace.get("tree"),
         "trace_summary": {
             "turn_id": trace["turn_id"],
             "latency_ms": trace["latency_ms"],
@@ -990,3 +1027,314 @@ async def get_turn_trace(companion_id: str, turn_id: str, request: Request) -> d
         enriched["committed_memories"] = []
 
     return {"companion_id": valid_id, "trace": enriched}
+
+
+# ------------------------------------------------------------------
+# v0.3 S1: Modular Presets, Multi-Greetings & Conversation Tree APIs
+# ------------------------------------------------------------------
+
+
+@router.get("/presets")
+async def list_presets(request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    authenticate_http_request(request, registry, required_scopes=("chat", "admin", "debug"))
+    bundles = runtime.preset_manager.list_presets()
+    return {
+        "presets": [runtime.preset_manager.to_summary_dict(b) for b in bundles],
+    }
+
+
+@router.get("/presets/{preset_id}")
+async def get_preset(preset_id: str, request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    authenticate_http_request(request, registry, required_scopes=("chat", "admin", "debug"))
+    valid_pid = _validate_id_or_400(preset_id, "preset_id")
+    bundle = runtime.preset_manager.get_preset(valid_pid)
+    if bundle is None:
+        raise HTTPException(status_code=404, detail=f"Preset '{valid_pid}' not found.")
+    return {"preset": runtime.preset_manager.to_summary_dict(bundle)}
+
+
+@router.post("/presets/import", status_code=status.HTTP_201_CREATED)
+async def import_preset(
+    request: Request,
+    file: UploadFile | None = File(default=None),
+    preset_id: str | None = Form(default=None),
+    name: str | None = Form(default=None),
+    overwrite: bool = Form(default=True),
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    authenticate_http_request(request, registry, required_scopes=("admin",), companion_id="*")
+
+    filename = "preset.json"
+    chosen_id = preset_id
+    chosen_name = name
+    chosen_overwrite = overwrite
+
+    if file is not None:
+        filename = file.filename or "preset.json"
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await file.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_PRESET_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail=f"Preset upload exceeds limit ({MAX_PRESET_BYTES} bytes).",
+                )
+            chunks.append(chunk)
+        payload = b"".join(chunks)
+    else:
+        raw_body = await request.body()
+        if len(raw_body) > MAX_PRESET_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail=f"Preset payload exceeds limit ({MAX_PRESET_BYTES} bytes).",
+            )
+        try:
+            decoded = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+        if isinstance(decoded, dict) and isinstance(decoded.get("preset"), dict):
+            chosen_id = chosen_id or decoded.get("preset_id")
+            chosen_name = chosen_name or decoded.get("name")
+            if isinstance(decoded.get("overwrite"), bool):
+                chosen_overwrite = decoded["overwrite"]
+            filename = str(decoded.get("filename") or filename)
+            payload = json.dumps(decoded["preset"], ensure_ascii=False).encode("utf-8")
+        else:
+            payload = raw_body
+
+    try:
+        imported = runtime.preset_manager.import_st_preset(
+            payload,
+            filename=filename,
+            preset_id=chosen_id,
+            name_override=chosen_name,
+            overwrite=chosen_overwrite,
+        )
+    except PresetImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {"preset": runtime.preset_manager.to_summary_dict(imported)}
+
+
+@router.put("/presets/{preset_id}/entries/{entry_id}")
+async def update_preset_entry(
+    preset_id: str,
+    entry_id: str,
+    body: PresetEntryUpdateRequest,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    authenticate_http_request(request, registry, required_scopes=("admin",), companion_id="*")
+    valid_pid = _validate_id_or_400(preset_id, "preset_id")
+    try:
+        updated = runtime.preset_manager.update_entry(
+            valid_pid,
+            entry_id,
+            enabled=body.enabled,
+            depth=body.depth,
+            order=body.order,
+            content=body.content,
+            placement=body.placement,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"preset": runtime.preset_manager.to_summary_dict(updated)}
+
+
+@router.get("/companions/{companion_id}/presets/active")
+async def get_active_presets(companion_id: str, request: Request) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin", "debug"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    return {
+        "companion_id": valid_id,
+        "active_presets": runtime.preset_manager.get_active_map_for_companion(valid_id),
+    }
+
+
+@router.put("/companions/{companion_id}/presets/active")
+async def set_active_preset(
+    companion_id: str,
+    body: ActivePresetRequest,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_pid = _validate_id_or_400(body.preset_id, "preset_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("admin",), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        active_map = runtime.preset_manager.set_active_preset(valid_id, body.mode, valid_pid)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"companion_id": valid_id, "active_presets": active_map}
+
+
+@router.get("/companions/{companion_id}/greetings")
+async def list_companion_greetings(
+    companion_id: str,
+    request: Request,
+    session_id: str = Query(default="default"),
+    workspace_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_sid = _validate_id_or_400(session_id, "session_id")
+    valid_ws = _validate_id_or_400(workspace_id, "workspace_id") if workspace_id else None
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin", "debug"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    return await runtime.get_greetings(valid_id, session_id=valid_sid, workspace_id=valid_ws)
+
+
+@router.post("/companions/{companion_id}/greetings/select")
+async def select_companion_greeting(
+    companion_id: str,
+    body: SelectGreetingRequest,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_sid = _validate_id_or_400(body.session_id, "session_id")
+    valid_ws = (
+        _validate_id_or_400(body.workspace_id, "workspace_id") if body.workspace_id else None
+    )
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        return await runtime.select_greeting(
+            valid_id,
+            body.greeting_index,
+            session_id=valid_sid,
+            workspace_id=valid_ws,
+        )
+    except (KeyError, IndexError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/companions/{companion_id}/tree")
+async def get_conversation_tree(
+    companion_id: str,
+    request: Request,
+    session_id: str = Query(default="default"),
+    workspace_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_sid = _validate_id_or_400(session_id, "session_id")
+    valid_ws = _validate_id_or_400(workspace_id, "workspace_id") if workspace_id else None
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin", "debug"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    return await runtime.get_conversation_tree(
+        valid_id, session_id=valid_sid, workspace_id=valid_ws
+    )
+
+
+@router.post("/companions/{companion_id}/tree/nodes/{node_id}/swipe")
+async def swipe_conversation_node(
+    companion_id: str,
+    node_id: str,
+    body: SwipeNodeRequest,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_nid = _validate_id_or_400(node_id, "node_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        return await runtime.swipe_node(
+            valid_id,
+            valid_nid,
+            action=body.action,
+            swipe_index=body.swipe_index,
+            mode=body.mode,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/companions/{companion_id}/tree/nodes/{node_id}")
+async def edit_conversation_node(
+    companion_id: str,
+    node_id: str,
+    body: EditNodeRequest,
+    request: Request,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_nid = _validate_id_or_400(node_id, "node_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        return await runtime.edit_node(
+            valid_id,
+            valid_nid,
+            body.content,
+            mode=body.mode,
+            regenerate=body.regenerate,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/companions/{companion_id}/tree/nodes/{node_id}/activate")
+async def activate_conversation_branch(
+    companion_id: str,
+    node_id: str,
+    request: Request,
+    body: ActivateBranchRequest | None = None,
+) -> dict[str, Any]:
+    registry: AuthRegistry = request.app.state.auth_registry
+    runtime: CompanionServerRuntime = request.app.state.runtime
+    valid_id = _validate_id_or_400(companion_id, "companion_id")
+    valid_nid = _validate_id_or_400(node_id, "node_id")
+    authenticate_http_request(
+        request, registry, required_scopes=("chat", "admin"), companion_id=valid_id
+    )
+    _require_companion_exists(runtime, valid_id)
+    try:
+        return await runtime.activate_branch(
+            valid_id,
+            valid_nid,
+            make_leaf=body.make_leaf if body is not None else None,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

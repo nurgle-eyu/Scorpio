@@ -1,0 +1,41 @@
+{
+  "name": "雾港异闻录基础世界书",
+  "entries": [
+    {
+      "entry_id": "mist_harbor_rule",
+      "title": "雾港潮汐规则",
+      "content": "雾港每逢大雾之夜，海面水位与钟楼报时会出现微小错位；旧码头居民习惯用铜铃与机械怀表校准时间。",
+      "constant": true,
+      "keys": [],
+      "enabled": true,
+      "priority": 100,
+      "insertion_order": 10,
+      "depth": 0,
+      "position": "before_char"
+    },
+    {
+      "entry_id": "tidal_bell_tower",
+      "title": "潮汐钟楼十三响",
+      "content": "潮汐钟楼平时只按十二小时报时。唯有当海雾夹带旧港失物回潮时，顶层铜钟会多响出第十三声。",
+      "constant": false,
+      "keys": ["钟楼", "十三声", "钟响"],
+      "enabled": true,
+      "priority": 90,
+      "insertion_order": 20,
+      "depth": 1,
+      "position": "after_char"
+    },
+    {
+      "entry_id": "glasshouse_archive",
+      "title": "玻璃花房档案馆",
+      "content": "位于临海石阶尽头的旧玻璃花房，表面是钟表铺，里间用樟木柜封存着雾港历年未能归档的航海日志与证物。",
+      "constant": false,
+      "keys": ["档案馆", "花房", "档案", "怀表"],
+      "enabled": true,
+      "priority": 85,
+      "insertion_order": 30,
+      "depth": 1,
+      "position": "after_char"
+    }
+  ]
+}

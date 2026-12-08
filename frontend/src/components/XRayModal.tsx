@@ -113,11 +113,26 @@ export function XRayModal({ api, companionId, initialTurnId, open, onClose }: XR
                 </div>
               </div>
 
-              {/* 4-segment Prefix Cache */}
+              {/* 4-segment Prefix Cache + Exact Prefix Diff */}
               {detail.segments && (
                 <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-page)] p-4 space-y-3">
-                  <div className="font-medium text-[var(--text-primary)]">
-                    Prompt Cache 四段拼装（段 1~2 字节稳定）
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-medium text-[var(--text-primary)]">
+                      Prompt Cache 四段拼装（段 1~2 字节稳定）
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      {detail.active_preset_id && (
+                        <span className="rounded-full border border-[var(--border-warm)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]">
+                          Preset: <strong>{detail.active_preset_id}</strong>
+                        </span>
+                      )}
+                      {typeof detail.depth_injections_count === 'number' &&
+                        detail.depth_injections_count > 0 && (
+                          <span className="rounded-full border border-[var(--border-warm)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]">
+                            Depth 插楼: <strong>{detail.depth_injections_count}</strong>
+                          </span>
+                        )}
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
                     <div className="rounded-xl bg-[var(--bg-surface)] px-3 py-2 border border-[var(--border-subtle)]">
@@ -133,6 +148,60 @@ export function XRayModal({ api, companionId, initialTurnId, open, onClose }: XR
                       4. Recent Window: <strong>{detail.segments.recent_window_count}</strong> 条
                     </div>
                   </div>
+
+                  {/* Exact Prefix Diff Diagnostics */}
+                  {detail.prefix_diff && (
+                    <div
+                      className={`rounded-xl border px-3.5 py-2.5 text-[12px] space-y-2 ${
+                        detail.prefix_diff.stable
+                          ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+                          : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+                        <span>
+                          {detail.prefix_diff.stable
+                            ? '✓ Prefix Diff：段 1 与段 2 字节 100% 稳定（无变动条目）'
+                            : `⚠ Prefix Diff：检测到 ${detail.prefix_diff.changed_items.length} 个缓存前缀条目变动`}
+                        </span>
+                        {detail.prefix_diff.compared_to_turn_id && (
+                          <span className="text-[11px] opacity-80">
+                            对比上一轮：{detail.prefix_diff.compared_to_turn_id}
+                          </span>
+                        )}
+                      </div>
+                      {!detail.prefix_diff.stable && detail.prefix_diff.changed_items.length > 0 && (
+                        <div className="space-y-1.5 pt-1">
+                          {detail.prefix_diff.changed_items.map((item, idx) => (
+                            <div
+                              key={`${item.segment}_${item.item_id}_${idx}`}
+                              className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-3 py-2 text-[11.5px] text-[var(--text-primary)] flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="rounded px-1.5 py-0.5 text-[10.5px] font-mono bg-[var(--bg-surface-soft)]">
+                                  {item.segment === 'static_prefix' ? '段 1 static_prefix' : '段 2 semi_static_hot'}
+                                </span>
+                                <strong className="font-medium">{item.label}</strong>
+                                <code className="text-[10.5px] text-[var(--text-muted)]">
+                                  ({item.item_id})
+                                </code>
+                              </div>
+                              <div className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] font-mono">
+                                <span>{item.change_type}</span>
+                                <span>
+                                  {item.prev_len} → {item.curr_len} chars
+                                </span>
+                                {item.curr_sha256 && (
+                                  <span>#{item.curr_sha256.slice(0, 8)}</span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <details className="text-[12px]">
                     <summary className="cursor-pointer text-[var(--accent)]">
                       查看段 3 动态注入内容（dynamic_inject）

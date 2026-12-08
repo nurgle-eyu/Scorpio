@@ -3,11 +3,15 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clock,
   FileText,
+  GitBranch,
   Pencil,
+  RefreshCw,
   Search,
+  SlidersHorizontal,
   Square,
   UserRound,
   X,
@@ -18,9 +22,11 @@ import type {
   AvatarPreset,
   ChatConnectionStatus,
   ChatMessageItem,
+  CompanionGreeting,
   CompanionSummary,
   InteractionMode,
   RecalledNote,
+  SwipeSiblingSummary,
   ToolConfirmCard,
 } from '../types';
 import { AvatarImg } from './AvatarImg';
@@ -42,6 +48,16 @@ interface ChatStageProps {
   onCorrectRecalledMemory: (memId: string, newContent: string) => Promise<void>;
   drawerOpen: boolean;
   onToggleDrawer: (preferredTab?: 'profile' | 'workspace') => void;
+  presetDrawerOpen: boolean;
+  onTogglePresetDrawer: () => void;
+  greetings: CompanionGreeting[];
+  activeGreetingIndex: number;
+  onSelectGreeting: (index: number) => Promise<void>;
+  siblingsByGroup: Record<string, SwipeSiblingSummary[]>;
+  onSwipeSwitch: (nodeId: string, swipeIndex: number) => Promise<void>;
+  onSwipeRegenerate: (nodeId: string) => Promise<void>;
+  onEditNode: (nodeId: string, content: string, regenerate: boolean) => Promise<void>;
+  onActivateBranch: (nodeId: string) => Promise<void>;
   devMode: boolean;
   onInspectTurn: (turnId: string) => void;
   virtualClock: string;
@@ -166,6 +182,16 @@ export function ChatStage({
   onCorrectRecalledMemory,
   drawerOpen,
   onToggleDrawer,
+  presetDrawerOpen,
+  onTogglePresetDrawer,
+  greetings,
+  activeGreetingIndex,
+  onSelectGreeting,
+  siblingsByGroup,
+  onSwipeSwitch,
+  onSwipeRegenerate,
+  onEditNode,
+  onActivateBranch,
   devMode,
   onInspectTurn,
   virtualClock,
@@ -173,10 +199,22 @@ export function ChatStage({
   onOpenCreate,
 }: ChatStageProps) {
   const [draft, setDraft] = useState('');
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [treeBusy, setTreeBusy] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wsConnected = connectionStatus === 'connected';
   const connectionLabel = wsConnected ? '已连接' : connectionStatus === 'connecting' ? '连接中' : '已断开';
+
+  const runTreeAction = async (fn: () => Promise<void>) => {
+    setTreeBusy(true);
+    try {
+      await fn();
+    } finally {
+      setTreeBusy(false);
+    }
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -275,6 +313,20 @@ export function ChatStage({
 
         {/* Right Drawer Entry Buttons */}
         <div className="flex shrink-0 items-center gap-2">
+          {mode === 'rp' && (
+            <button
+              type="button"
+              onClick={onTogglePresetDrawer}
+              className={`h-8 px-3 rounded-full border text-[12.5px] font-medium whitespace-nowrap flex items-center gap-1.5 transition-colors cursor-pointer ${
+                presetDrawerOpen
+                  ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-warm)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-soft)] text-[var(--text-primary)]'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>预设</span>
+            </button>
+          )}
           {(mode === 'rp' || mode === 'writing') && (
             <button
               type="button"
@@ -348,7 +400,7 @@ export function ChatStage({
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
         <div className="mx-auto max-w-3xl space-y-6">
           {messages.length === 0 ? (
-            <div className="py-16 text-center space-y-3">
+            <div className="py-12 text-center space-y-4">
               <div className="flex justify-center">
                 <AvatarImg
                   api={api}
@@ -367,6 +419,56 @@ export function ChatStage({
                   {companion.tagline}
                 </p>
               )}
+
+              {/* Multi-Greeting Switcher Card (first_mes + alternate_greetings) */}
+              {greetings.length > 0 && (
+                <div className="mx-auto max-w-2xl text-left rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-bubble-assistant)] p-4 shadow-[var(--shadow-card)] space-y-3">
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
+                    <span className="font-medium text-[var(--text-secondary)]">
+                      {greetings[activeGreetingIndex]?.label || '开场白'}
+                    </span>
+                    {greetings.length > 1 && (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={treeBusy}
+                          aria-label="上一条开场白"
+                          onClick={() =>
+                            void runTreeAction(() =>
+                              onSelectGreeting(
+                                (activeGreetingIndex - 1 + greetings.length) % greetings.length
+                              )
+                            )
+                          }
+                          className="h-6 w-6 rounded-full border border-[var(--border-warm)] hover:border-[var(--accent)] flex items-center justify-center cursor-pointer disabled:opacity-40"
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="font-mono text-[11px]">
+                          {activeGreetingIndex + 1} / {greetings.length}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={treeBusy}
+                          aria-label="下一条开场白"
+                          onClick={() =>
+                            void runTreeAction(() =>
+                              onSelectGreeting((activeGreetingIndex + 1) % greetings.length)
+                            )
+                          }
+                          className="h-6 w-6 rounded-full border border-[var(--border-warm)] hover:border-[var(--accent)] flex items-center justify-center cursor-pointer disabled:opacity-40"
+                        >
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-[14.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap">
+                    {greetings[activeGreetingIndex]?.content}
+                  </div>
+                </div>
+              )}
+
               <div className="pt-2 flex flex-wrap justify-center gap-2">
                 {(mode === 'writing' || mode === 'rp'
                   ? ['帮我一起理一理这一章的冲突', '我们从雨夜书店这一幕开始吧']
@@ -384,17 +486,111 @@ export function ChatStage({
               </div>
             </div>
           ) : (
-            messages.map((msg) => {
+            messages.map((msg, msgIdx) => {
+              const siblings = msg.swipeGroupId ? siblingsByGroup[msg.swipeGroupId] || [] : [];
+              const curSiblingPos = msg.nodeId
+                ? siblings.findIndex((s) => s.node_id === msg.nodeId)
+                : -1;
+              const isEditingThis = Boolean(msg.nodeId && editingNodeId === msg.nodeId);
+              const showTreeActions = Boolean(
+                msg.nodeId && !msg.streaming && (mode === 'rp' || siblings.length > 1 || devMode)
+              );
+
               if (msg.role === 'user') {
                 return (
-                  <div key={msg.id} className="flex justify-end animate-bubble">
-                    <div className="max-w-[78%] rounded-2xl rounded-tr-sm bg-[var(--bg-bubble-user)] px-4 py-2.5 text-[14.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap">
-                      {msg.bubbles.join('\n')}
-                    </div>
+                  <div key={msg.id} className="flex flex-col items-end gap-1 animate-bubble">
+                    {isEditingThis && msg.nodeId ? (
+                      <div className="w-full max-w-[78%] rounded-2xl border border-[var(--accent)]/50 bg-[var(--bg-surface)] p-3 space-y-2 shadow-[var(--shadow-card)]">
+                        <textarea
+                          rows={3}
+                          value={editDraft}
+                          onChange={(e) => setEditDraft(e.target.value)}
+                          className="w-full resize-y rounded-xl border border-[var(--border-warm)] bg-[var(--bg-page)] p-2.5 text-[13.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingNodeId(null)}
+                            className="h-7 px-3 rounded-full border border-[var(--border-warm)] text-[11.5px] text-[var(--text-secondary)] cursor-pointer"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            disabled={treeBusy || !editDraft.trim()}
+                            onClick={() =>
+                              void runTreeAction(async () => {
+                                await onEditNode(msg.nodeId!, editDraft.trim(), true);
+                                setEditingNodeId(null);
+                              })
+                            }
+                            className="h-7 px-3 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[11.5px] font-medium cursor-pointer disabled:opacity-40"
+                          >
+                            保存并重新生成分支
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="max-w-[78%] rounded-2xl rounded-tr-sm bg-[var(--bg-bubble-user)] px-4 py-2.5 text-[14.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap">
+                        {msg.bubbles.join('\n')}
+                      </div>
+                    )}
+
+                    {showTreeActions && msg.nodeId && !isEditingThis && (
+                      <div className="flex items-center gap-2 pr-1 text-[11px] text-[var(--text-muted)]">
+                        {siblings.length > 1 && curSiblingPos >= 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5">
+                            <button
+                              type="button"
+                              disabled={treeBusy}
+                              onClick={() => {
+                                const target =
+                                  siblings[(curSiblingPos - 1 + siblings.length) % siblings.length];
+                                void runTreeAction(() =>
+                                  onSwipeSwitch(msg.nodeId!, target.swipe_index)
+                                );
+                              }}
+                              className="hover:text-[var(--accent)] cursor-pointer"
+                            >
+                              <ChevronLeft className="h-3 w-3" />
+                            </button>
+                            <span className="font-mono">
+                              {curSiblingPos + 1}/{siblings.length}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={treeBusy}
+                              onClick={() => {
+                                const target = siblings[(curSiblingPos + 1) % siblings.length];
+                                void runTreeAction(() =>
+                                  onSwipeSwitch(msg.nodeId!, target.swipe_index)
+                                );
+                              }}
+                              className="hover:text-[var(--accent)] cursor-pointer"
+                            >
+                              <ChevronRight className="h-3 w-3" />
+                            </button>
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={treeBusy}
+                          onClick={() => {
+                            setEditingNodeId(msg.nodeId!);
+                            setEditDraft(msg.bubbles.join('\n'));
+                          }}
+                          className="inline-flex items-center gap-1 hover:text-[var(--accent)] transition-colors cursor-pointer"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          编辑楼层
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               }
 
+              const canSwitchGreeting = Boolean(msg.isGreeting && greetings.length > 1);
               return (
                 <div key={msg.id} className="flex items-start gap-3 animate-bubble">
                   <AvatarImg
@@ -407,25 +603,174 @@ export function ChatStage({
                     className="mt-0.5"
                   />
                   <div className="min-w-0 flex-1 space-y-2">
-                    <div className="space-y-1.5">
-                      {msg.bubbles.map((text, idx) => {
-                        const isLastBubble = idx === msg.bubbles.length - 1;
-                        return (
-                          <div
-                            key={`${msg.id}_b_${idx}`}
-                            className="inline-block max-w-[88%] rounded-2xl rounded-tl-sm border border-[var(--border-subtle)] bg-[var(--bg-bubble-assistant)] px-4 py-2.5 text-[14.5px] leading-relaxed text-[var(--text-primary)] shadow-[var(--shadow-card)] whitespace-pre-wrap"
+                    {isEditingThis && msg.nodeId ? (
+                      <div className="max-w-[88%] rounded-2xl border border-[var(--accent)]/50 bg-[var(--bg-surface)] p-3 space-y-2 shadow-[var(--shadow-card)]">
+                        <textarea
+                          rows={4}
+                          value={editDraft}
+                          onChange={(e) => setEditDraft(e.target.value)}
+                          className="w-full resize-y rounded-xl border border-[var(--border-warm)] bg-[var(--bg-page)] p-2.5 text-[13.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingNodeId(null)}
+                            className="h-7 px-3 rounded-full border border-[var(--border-warm)] text-[11.5px] text-[var(--text-secondary)] cursor-pointer"
                           >
-                            {text}
-                            {msg.streaming && isLastBubble && (
-                              <span className="streaming-cursor" aria-hidden="true" />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            disabled={treeBusy || !editDraft.trim()}
+                            onClick={() =>
+                              void runTreeAction(async () => {
+                                await onEditNode(msg.nodeId!, editDraft.trim(), false);
+                                setEditingNodeId(null);
+                              })
+                            }
+                            className="h-7 px-3 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[11.5px] font-medium cursor-pointer disabled:opacity-40"
+                          >
+                            保存修改
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {msg.bubbles.map((text, idx) => {
+                          const isLastBubble = idx === msg.bubbles.length - 1;
+                          return (
+                            <div
+                              key={`${msg.id}_b_${idx}`}
+                              className="inline-block max-w-[88%] rounded-2xl rounded-tl-sm border border-[var(--border-subtle)] bg-[var(--bg-bubble-assistant)] px-4 py-2.5 text-[14.5px] leading-relaxed text-[var(--text-primary)] shadow-[var(--shadow-card)] whitespace-pre-wrap"
+                            >
+                              {text}
+                              {msg.streaming && isLastBubble && (
+                                <span className="streaming-cursor" aria-hidden="true" />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
 
-                    {/* Subtle Memory Hint (Default Mode) + Optional X-Ray (Dev Mode) */}
-                    <div className="flex flex-wrap items-center gap-3">
+                    {/* Subtle Memory Hint + RP Swipe/Edit/Branch Controls + Optional X-Ray */}
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {canSwitchGreeting && (
+                        <div className="inline-flex items-center gap-1 rounded-full border border-[var(--border-warm)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]">
+                          <button
+                            type="button"
+                            disabled={treeBusy}
+                            onClick={() =>
+                              void runTreeAction(() =>
+                                onSelectGreeting(
+                                  (activeGreetingIndex - 1 + greetings.length) % greetings.length
+                                )
+                              )
+                            }
+                            className="hover:text-[var(--accent)] cursor-pointer"
+                          >
+                            <ChevronLeft className="h-3 w-3" />
+                          </button>
+                          <span className="font-mono">
+                            开场白 {activeGreetingIndex + 1}/{greetings.length}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={treeBusy}
+                            onClick={() =>
+                              void runTreeAction(() =>
+                                onSelectGreeting((activeGreetingIndex + 1) % greetings.length)
+                              )
+                            }
+                            className="hover:text-[var(--accent)] cursor-pointer"
+                          >
+                            <ChevronRight className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+
+                      {showTreeActions && msg.nodeId && !msg.isGreeting && !isEditingThis && (
+                        <div className="inline-flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                          {siblings.length > 1 && curSiblingPos >= 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-warm)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
+                              <button
+                                type="button"
+                                disabled={treeBusy}
+                                title="上一条 Swipe"
+                                onClick={() => {
+                                  const target =
+                                    siblings[
+                                      (curSiblingPos - 1 + siblings.length) % siblings.length
+                                    ];
+                                  void runTreeAction(() =>
+                                    onSwipeSwitch(msg.nodeId!, target.swipe_index)
+                                  );
+                                }}
+                                className="hover:text-[var(--accent)] cursor-pointer"
+                              >
+                                <ChevronLeft className="h-3 w-3" />
+                              </button>
+                              <span className="font-mono">
+                                {curSiblingPos + 1}/{siblings.length}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={treeBusy}
+                                title="下一条 Swipe"
+                                onClick={() => {
+                                  const target = siblings[(curSiblingPos + 1) % siblings.length];
+                                  void runTreeAction(() =>
+                                    onSwipeSwitch(msg.nodeId!, target.swipe_index)
+                                  );
+                                }}
+                                className="hover:text-[var(--accent)] cursor-pointer"
+                              >
+                                <ChevronRight className="h-3 w-3" />
+                              </button>
+                            </span>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={treeBusy || isGenerating}
+                            onClick={() =>
+                              void runTreeAction(() => onSwipeRegenerate(msg.nodeId!))
+                            }
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors cursor-pointer disabled:opacity-40"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            重生成
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={treeBusy}
+                            onClick={() => {
+                              setEditingNodeId(msg.nodeId!);
+                              setEditDraft(msg.bubbles.join('\n\n'));
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors cursor-pointer"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            编辑
+                          </button>
+
+                          {msgIdx < messages.length - 1 && (
+                            <button
+                              type="button"
+                              disabled={treeBusy}
+                              onClick={() =>
+                                void runTreeAction(() => onActivateBranch(msg.nodeId!))
+                              }
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors cursor-pointer"
+                            >
+                              <GitBranch className="h-3 w-3" />
+                              回溯到此分支
+                            </button>
+                          )}
+                        </div>
+                      )}
+
                       {msg.recalledNotes && msg.recalledNotes.length > 0 && (
                         <RecalledHint
                           notes={msg.recalledNotes}

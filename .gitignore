@@ -29,7 +29,13 @@ config.local.yaml
 companions/*
 !companions/.gitkeep
 !companions/examples/
-global/
+global/*
+!global/.gitkeep
+!global/presets/
+global/presets/*
+!global/presets/companion_natural.json
+!global/presets/theater_narrative.json
+!global/presets/writing_coauthor.json
 eval/runs/
 docs/PHASE_STATE.lock
 

@@ -191,6 +191,7 @@ async def companion_ws(
                     "type": "turn_completed",
                     "turn_id": turn_id,
                     "bubbles": [bubble.content for bubble in ctx.output_bubbles],
+                    "tree": trace.get("tree"),
                     "trace_summary": {
                         "turn_id": trace["turn_id"],
                         "latency_ms": trace["latency_ms"],

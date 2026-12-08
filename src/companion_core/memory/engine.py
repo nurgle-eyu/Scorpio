@@ -14,6 +14,7 @@ from companion_core.core.clock import VirtualClock
 from companion_core.core.protocols import ModelRouter
 from companion_core.core.types import (
     CommitReceipt,
+    ConversationNode,
     DreamReport,
     FlushReport,
     HotMemorySnapshot,
@@ -23,6 +24,7 @@ from companion_core.core.types import (
     RebuildReport,
     RecalledMemory,
     TurnCommitPayload,
+    UserActionEvent,
 )
 from companion_core.memory.anti_junk import AntiJunkGate, text_similarity
 from companion_core.memory.bundle import SoulBundleManager
@@ -467,7 +469,38 @@ class LocalMemoryEngine:
                         "reason": reason,
                     },
                 )
+                retract_ev = UserActionEvent(
+                    event_id=f"uae_{uuid.uuid4().hex[:12]}",
+                    session_id="global",
+                    scope="character",
+                    event_type="memory_retracted",
+                    target_id=memory_id,
+                    payload={"reason": reason},
+                    created_at=now_iso,
+                )
+                await asyncio.to_thread(store.insert_user_action_event, retract_ev)
+                await asyncio.to_thread(
+                    self.bundle.append_archive_record,
+                    companion_id,
+                    "user_action_events",
+                    retract_ev.model_dump(),
+                )
             return ok
+
+    async def record_user_action_event(
+        self, companion_id: str, event: UserActionEvent
+    ) -> UserActionEvent:
+        """Persist an objective user interaction event to SQLite + Append-Only archive."""
+        async with self._get_lock(companion_id):
+            store = self.get_store(companion_id)
+            await asyncio.to_thread(store.insert_user_action_event, event)
+            await asyncio.to_thread(
+                self.bundle.append_archive_record,
+                companion_id,
+                "user_action_events",
+                event.model_dump(),
+            )
+            return event
 
     async def supersede_memory(
         self,
@@ -1121,6 +1154,39 @@ class LocalMemoryEngine:
                     reason=rec.get("reason", "rebuilt"),
                     created_at=rec["created_at"],
                     explicit_version=int(rec["version"]),
+                )
+
+            # 4b. Replay conversation_nodes & user_action_events archives (v0.3 DAG + events)
+            node_records = await asyncio.to_thread(
+                self.bundle.read_archive_records, companion_id, "conversation_nodes"
+            )
+            for rec in node_records:
+                op = rec.get("op")
+                if op == "activate" and rec.get("node_id"):
+                    try:
+                        await asyncio.to_thread(
+                            store.activate_node_branch,
+                            str(rec["session_id"]),
+                            str(rec.get("scope") or "character"),
+                            str(rec["node_id"]),
+                            make_leaf=rec.get("make_leaf"),
+                        )
+                    except KeyError:
+                        continue
+                elif "node_id" in rec and "role" in rec:
+                    await asyncio.to_thread(
+                        store.insert_conversation_node,
+                        ConversationNode.model_validate(rec),
+                        deactivate_siblings=bool(rec.get("deactivate_siblings", False)),
+                    )
+
+            action_records = await asyncio.to_thread(
+                self.bundle.read_archive_records, companion_id, "user_action_events"
+            )
+            for rec in action_records:
+                await asyncio.to_thread(
+                    store.insert_user_action_event,
+                    UserActionEvent.model_validate(rec),
                 )
 
             # 5. Index manually added MEMORY.md bullets not already present or invalidated

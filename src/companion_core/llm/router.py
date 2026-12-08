@@ -162,7 +162,8 @@ def bundle_to_chat_messages(bundle: ContextBundle) -> list[dict[str, Any]]:
 
     Segment 1 (static_prefix) + Segment 2 (semi_static_hot) form the leading cached
     system prefix. Segment 3 (dynamic_inject) is emitted strictly AFTER Segments 1 & 2,
-    followed by Segment 4 (recent_window).
+    followed by Segment 4 (recent_window) with exact `depth_injections` insertion and
+    optional `assistant` prefill elimination/merging compatibility.
     """
     messages: list[dict[str, Any]] = []
 
@@ -177,6 +178,7 @@ def bundle_to_chat_messages(bundle: ContextBundle) -> list[dict[str, Any]]:
     if bundle.dynamic_inject and bundle.dynamic_inject.strip():
         messages.append({"role": "system", "content": bundle.dynamic_inject.strip()})
 
+    window_entries: list[dict[str, Any]] = []
     for msg in bundle.recent_window:
         entry: dict[str, Any] = {"role": msg.role, "content": msg.content}
         if msg.tool_call_id:
@@ -187,7 +189,58 @@ def bundle_to_chat_messages(bundle: ContextBundle) -> list[dict[str, Any]]:
             entry["tool_calls"] = msg.tool_calls
             if not msg.content:
                 entry["content"] = None
-        messages.append(entry)
+        window_entries.append(entry)
+
+    # Apply exact depth_injections strictly within Segment 4 (never polluting Segments 1 & 2)
+    if bundle.depth_injections:
+        orig_len = len(window_entries)
+        buckets: dict[int, list[tuple[int, int, int, dict[str, Any], bool]]] = {}
+        for seq_idx, inj in enumerate(bundle.depth_injections):
+            if not inj.content.strip():
+                continue
+            slot = max(0, orig_len - inj.depth)
+            is_prefill = inj.role == "assistant" and inj.depth == 0
+            buckets.setdefault(slot, []).append(
+                (
+                    -inj.depth,
+                    inj.order,
+                    seq_idx,
+                    {"role": inj.role, "content": inj.content.strip()},
+                    is_prefill,
+                )
+            )
+
+        merged_window: list[tuple[dict[str, Any], bool]] = []
+        for idx in range(orig_len + 1):
+            for _, _, _, inj_msg, is_prefill in sorted(buckets.get(idx, ())):
+                merged_window.append((inj_msg, is_prefill))
+            if idx < orig_len:
+                merged_window.append((window_entries[idx], False))
+
+        # Optional compatibility conversion for trailing assistant prefill entries
+        if bundle.merge_assistant_prefill:
+            trailing_prefills: list[str] = []
+            while merged_window and merged_window[-1][1]:
+                prefill_msg, _ = merged_window.pop()
+                text = str(prefill_msg.get("content") or "").strip()
+                if text:
+                    trailing_prefills.append(text)
+            if trailing_prefills:
+                trailing_prefills.reverse()
+                guidance = (
+                    "[Assistant Prefill Guidance]\n"
+                    "请自然承接以下开篇风格并继续生成正文：\n"
+                    + "\n".join(trailing_prefills)
+                )
+                guide_msg = {"role": "system", "content": guidance}
+                if merged_window and merged_window[-1][0].get("role") == "user":
+                    merged_window.insert(len(merged_window) - 1, (guide_msg, False))
+                else:
+                    merged_window.append((guide_msg, False))
+
+        messages.extend(item[0] for item in merged_window)
+    else:
+        messages.extend(window_entries)
 
     return messages
 
@@ -374,15 +427,29 @@ class HeterogeneousModelRouter:
     ) -> AsyncIterator[LLMStreamEvent]:
         url = self._join_url(slot_cfg.base_url, "chat/completions")
         headers = self._build_openai_headers(slot_cfg)
+        overrides = bundle.sampling_overrides or {}
+        effective_temp = (
+            float(overrides["temperature"])
+            if "temperature" in overrides and overrides["temperature"] is not None
+            else slot_cfg.temperature
+        )
+        effective_max_tokens = (
+            int(overrides["max_tokens"])
+            if "max_tokens" in overrides and overrides["max_tokens"] is not None
+            else slot_cfg.max_tokens
+        )
         payload: dict[str, Any] = {
             "model": slot_cfg.model,
             "messages": bundle_to_chat_messages(bundle),
-            "temperature": slot_cfg.temperature,
+            "temperature": effective_temp,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        if slot_cfg.max_tokens is not None:
-            payload["max_tokens"] = slot_cfg.max_tokens
+        if effective_max_tokens is not None:
+            payload["max_tokens"] = effective_max_tokens
+        for param_key in ("top_p", "frequency_penalty", "presence_penalty"):
+            if overrides.get(param_key) is not None:
+                payload[param_key] = float(overrides[param_key])
         if slot_cfg.disable_thinking:
             payload["enable_thinking"] = False
             payload["thinking"] = {"type": "disabled"}
@@ -532,9 +599,26 @@ class HeterogeneousModelRouter:
     ) -> AsyncIterator[LLMStreamEvent]:
         base = slot_cfg.base_url or "http://127.0.0.1:11434"
         url = self._join_url(base, "api/chat")
-        options: dict[str, Any] = {"temperature": slot_cfg.temperature}
-        if slot_cfg.max_tokens is not None:
-            options["num_predict"] = slot_cfg.max_tokens
+        overrides = bundle.sampling_overrides or {}
+        effective_temp = (
+            float(overrides["temperature"])
+            if "temperature" in overrides and overrides["temperature"] is not None
+            else slot_cfg.temperature
+        )
+        effective_max_tokens = (
+            int(overrides["max_tokens"])
+            if "max_tokens" in overrides and overrides["max_tokens"] is not None
+            else slot_cfg.max_tokens
+        )
+        options: dict[str, Any] = {"temperature": effective_temp}
+        if effective_max_tokens is not None:
+            options["num_predict"] = effective_max_tokens
+        if overrides.get("top_p") is not None:
+            options["top_p"] = float(overrides["top_p"])
+        if overrides.get("top_k") is not None:
+            options["top_k"] = int(overrides["top_k"])
+        if overrides.get("repetition_penalty") is not None:
+            options["repeat_penalty"] = float(overrides["repetition_penalty"])
         payload: dict[str, Any] = {
             "model": slot_cfg.model,
             "messages": bundle_to_chat_messages(bundle),

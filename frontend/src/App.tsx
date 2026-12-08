@@ -8,6 +8,7 @@ import {
 import { ChatStage } from './components/ChatStage';
 import { ConnectModal } from './components/ConnectModal';
 import { CreateCompanionModal } from './components/CreateCompanionModal';
+import { PresetDrawer } from './components/PresetDrawer';
 import { RightDrawer } from './components/RightDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
@@ -17,11 +18,14 @@ import type {
   AvatarPreset,
   ChatConnectionStatus,
   ChatMessageItem,
+  CompanionGreeting,
   CompanionSummary,
+  ConversationTreePayload,
   DrawerTab,
   InteractionMode,
   ModelSettings,
   RecalledNote,
+  SwipeSiblingSummary,
   ThemeMode,
   ToolConfirmCard,
 } from './types';
@@ -60,6 +64,7 @@ export function App() {
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('profile');
+  const [presetDrawerOpen, setPresetDrawerOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [isOnboarding, setIsOnboarding] = useState(false);
@@ -73,6 +78,11 @@ export function App() {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState('story_01');
   const [modelSettings, setModelSettings] = useState<ModelSettings | null>(null);
   const [virtualClock, setVirtualClock] = useState('');
+  const [greetings, setGreetings] = useState<CompanionGreeting[]>([]);
+  const [activeGreetingIndex, setActiveGreetingIndex] = useState(0);
+  const [siblingsByGroup, setSiblingsByGroup] = useState<Record<string, SwipeSiblingSummary[]>>(
+    {}
+  );
 
   // Chat & WS state
   const [messagesByCompanion, setMessagesByCompanion] = useState<Record<string, ChatMessageItem[]>>(
@@ -300,16 +310,43 @@ export function App() {
         } else if (evType === 'turn_completed') {
           const turnId = String(data.turn_id || '');
           const summary = (data.trace_summary || {}) as Record<string, unknown>;
+          const treeMeta = (data.tree || {}) as Record<string, unknown>;
           const recalled = Array.isArray(summary.recalled_notes)
             ? (summary.recalled_notes as RecalledNote[])
             : [];
           const finalBubbles = Array.isArray(data.bubbles)
             ? data.bubbles.map((b) => String(b ?? '')).filter((b) => b.length > 0)
             : null;
+          const userNodeId =
+            typeof treeMeta.user_node_id === 'string' ? treeMeta.user_node_id : undefined;
+          const asstNodeId =
+            typeof treeMeta.assistant_node_id === 'string'
+              ? treeMeta.assistant_node_id
+              : undefined;
+          const asstSwipeGroupId =
+            typeof treeMeta.swipe_group_id === 'string' ? treeMeta.swipe_group_id : undefined;
+          const asstSwipeIndex =
+            typeof treeMeta.swipe_index === 'number' ? treeMeta.swipe_index : 0;
+          const asstStateVer =
+            typeof treeMeta.state_version === 'number' ? treeMeta.state_version : null;
+
           activeTurnsRef.current.delete(turnId);
           setIsGenerating(activeTurnsRef.current.size > 0);
           setMessagesByCompanion((prev) => {
-            const current = prev[cid] || [];
+            const current = [...(prev[cid] || [])];
+            if (userNodeId) {
+              for (let i = current.length - 1; i >= 0; i -= 1) {
+                if (current[i].role === 'user' && !current[i].nodeId) {
+                  current[i] = {
+                    ...current[i],
+                    nodeId: userNodeId,
+                    swipeGroupId: `sg_${userNodeId}`,
+                    swipeIndex: 0,
+                  };
+                  break;
+                }
+              }
+            }
             const exists = current.some((m) => m.role === 'assistant' && m.turnId === turnId);
             if (!exists && finalBubbles && finalBubbles.length > 0) {
               return {
@@ -320,6 +357,10 @@ export function App() {
                     id: `asst_${turnId}`,
                     role: 'assistant',
                     turnId,
+                    nodeId: asstNodeId,
+                    swipeGroupId: asstSwipeGroupId,
+                    swipeIndex: asstSwipeIndex,
+                    stateVersion: asstStateVer,
                     bubbles: finalBubbles,
                     timestamp: new Date().toISOString(),
                     streaming: false,
@@ -333,6 +374,10 @@ export function App() {
               m.role === 'assistant' && m.turnId === turnId
                 ? {
                     ...m,
+                    nodeId: asstNodeId ?? m.nodeId,
+                    swipeGroupId: asstSwipeGroupId ?? m.swipeGroupId,
+                    swipeIndex: asstSwipeIndex,
+                    stateVersion: asstStateVer,
                     bubbles: finalBubbles && finalBubbles.length > 0 ? finalBubbles : m.bubbles,
                     streaming: false,
                     recalledNotes: recalled,
@@ -428,6 +473,161 @@ export function App() {
       .then((t) => setVirtualClock(t))
       .catch(() => {});
   }, [api, connected, activeCompanionId, devMode]);
+
+  const activeWorkspaceScope = mode === 'rp' || mode === 'writing' ? activeWorkspaceId : undefined;
+
+  const applyTreeToMessages = useCallback(
+    (cid: string, tree: ConversationTreePayload) => {
+      const greetingPrefix = `greeting:${tree.session_id}:${tree.scope}`;
+      setSiblingsByGroup(tree.siblings_by_group || {});
+      const mapped: ChatMessageItem[] = (tree.active_path || []).map((n) => ({
+        id: n.node_id,
+        role: n.role,
+        bubbles: [n.content],
+        turnId: n.turn_id || undefined,
+        nodeId: n.node_id,
+        swipeGroupId: n.swipe_group_id,
+        swipeIndex: n.swipe_index,
+        stateVersion: n.state_version ?? null,
+        isGreeting: n.swipe_group_id === greetingPrefix,
+        timestamp: n.created_at,
+        streaming: false,
+      }));
+      if (mapped.length > 0) {
+        const root = tree.active_path[0];
+        if (root && root.swipe_group_id === greetingPrefix) {
+          setActiveGreetingIndex(root.swipe_index);
+        }
+        setMessagesByCompanion((prev) => ({ ...prev, [cid]: mapped }));
+      }
+    },
+    []
+  );
+
+  // Load greetings & conversation tree when companion/mode/workspace changes
+  useEffect(() => {
+    if (!connected || !activeCompanionId) return;
+    let cancelled = false;
+    Promise.all([
+      api.getGreetings(activeCompanionId, sessionIdRef.current, activeWorkspaceScope),
+      api.getConversationTree(activeCompanionId, sessionIdRef.current, activeWorkspaceScope),
+    ])
+      .then(([greetRes, treeRes]) => {
+        if (cancelled) return;
+        setGreetings(greetRes.greetings || []);
+        setActiveGreetingIndex(greetRes.active_index || 0);
+        setSiblingsByGroup(treeRes.siblings_by_group || {});
+        if (treeRes.active_path && treeRes.active_path.length > 0) {
+          applyTreeToMessages(activeCompanionId, treeRes);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setGreetings([]);
+          setSiblingsByGroup({});
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, connected, activeCompanionId, activeWorkspaceScope, applyTreeToMessages]);
+
+  const handleSelectGreeting = useCallback(
+    async (index: number) => {
+      if (!activeCompanionId) return;
+      try {
+        const res = await api.selectGreeting(
+          activeCompanionId,
+          index,
+          sessionIdRef.current,
+          activeWorkspaceScope
+        );
+        setActiveGreetingIndex(res.active_index);
+        applyTreeToMessages(activeCompanionId, res.tree);
+        showToast(`已切换至开场白 #${res.active_index + 1}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '切换开场白失败');
+      }
+    },
+    [api, activeCompanionId, activeWorkspaceScope, applyTreeToMessages, showToast]
+  );
+
+  const handleSwipeSwitch = useCallback(
+    async (nodeId: string, swipeIndex: number) => {
+      if (!activeCompanionId) return;
+      try {
+        const res = await api.swipeNode(activeCompanionId, nodeId, {
+          action: 'switch',
+          swipe_index: swipeIndex,
+          mode,
+        });
+        applyTreeToMessages(activeCompanionId, res.tree);
+        showToast('已切换分支并同步回滚状态');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '切换 Swipe 失败');
+      }
+    },
+    [api, activeCompanionId, mode, applyTreeToMessages, showToast]
+  );
+
+  const handleSwipeRegenerate = useCallback(
+    async (nodeId: string) => {
+      if (!activeCompanionId) return;
+      setIsGenerating(true);
+      try {
+        const res = await api.swipeNode(activeCompanionId, nodeId, {
+          action: 'regenerate',
+          mode,
+        });
+        applyTreeToMessages(activeCompanionId, res.tree);
+        showToast('已生成新的 Swipe 回复');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '重生成失败');
+      } finally {
+        setIsGenerating(false);
+      }
+    },
+    [api, activeCompanionId, mode, applyTreeToMessages, showToast]
+  );
+
+  const handleEditNode = useCallback(
+    async (nodeId: string, content: string, regenerate: boolean) => {
+      if (!activeCompanionId) return;
+      if (regenerate) setIsGenerating(true);
+      try {
+        const res = await api.editNode(activeCompanionId, nodeId, {
+          content,
+          mode,
+          regenerate,
+        });
+        applyTreeToMessages(activeCompanionId, res.tree);
+        showToast(regenerate ? '已创建新分支并重新生成回复' : '已保存楼层修改');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '编辑楼层失败');
+      } finally {
+        if (regenerate) setIsGenerating(false);
+      }
+    },
+    [api, activeCompanionId, mode, applyTreeToMessages, showToast]
+  );
+
+  const handleActivateBranch = useCallback(
+    async (nodeId: string) => {
+      if (!activeCompanionId) return;
+      try {
+        const res = await api.activateBranch(activeCompanionId, nodeId);
+        applyTreeToMessages(activeCompanionId, res.tree);
+        showToast(
+          res.restored_from_version != null
+            ? `已回溯分支并恢复状态 v${res.restored_from_version}`
+            : '已切换至该分支'
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '分支回溯失败');
+      }
+    },
+    [api, activeCompanionId, applyTreeToMessages, showToast]
+  );
 
   const activeCompanion = useMemo(
     () => companions.find((c) => c.companion_id === activeCompanionId) ?? null,
@@ -549,8 +749,11 @@ export function App() {
         mode={mode}
         onChangeMode={(next) => {
           setMode(next);
-          if (next === 'chat' && drawerTab === 'workspace') {
-            setDrawerTab('profile');
+          if (next === 'chat') {
+            setPresetDrawerOpen(false);
+            if (drawerTab === 'workspace') {
+              setDrawerTab('profile');
+            }
           }
         }}
         messages={activeMessages}
@@ -564,6 +767,7 @@ export function App() {
         onCorrectRecalledMemory={handleCorrectRecalledMemory}
         drawerOpen={drawerOpen}
         onToggleDrawer={(preferred) => {
+          setPresetDrawerOpen(false);
           if (drawerOpen && (!preferred || drawerTab === preferred)) {
             setDrawerOpen(false);
           } else {
@@ -571,6 +775,19 @@ export function App() {
             setDrawerOpen(true);
           }
         }}
+        presetDrawerOpen={presetDrawerOpen}
+        onTogglePresetDrawer={() => {
+          setDrawerOpen(false);
+          setPresetDrawerOpen((v) => !v);
+        }}
+        greetings={greetings}
+        activeGreetingIndex={activeGreetingIndex}
+        onSelectGreeting={handleSelectGreeting}
+        siblingsByGroup={siblingsByGroup}
+        onSwipeSwitch={handleSwipeSwitch}
+        onSwipeRegenerate={handleSwipeRegenerate}
+        onEditNode={handleEditNode}
+        onActivateBranch={handleActivateBranch}
         devMode={devMode}
         onInspectTurn={(turnId) => setXrayTurnId(turnId)}
         virtualClock={virtualClock}
@@ -594,6 +811,18 @@ export function App() {
           activeWorkspaceId={activeWorkspaceId}
           onChangeWorkspaceId={setActiveWorkspaceId}
           onProfileChanged={() => void refreshCompanions()}
+          onNotify={showToast}
+        />
+      )}
+
+      {/* Modular Preset Drawer (RP mode / manually expanded, hidden in minimal chat mode) */}
+      {activeCompanionId && (
+        <PresetDrawer
+          api={api}
+          open={presetDrawerOpen}
+          onClose={() => setPresetDrawerOpen(false)}
+          companionId={activeCompanionId}
+          mode={mode}
           onNotify={showToast}
         />
       )}

@@ -4,12 +4,16 @@ import type {
   CompanionProfile,
   CompanionStatePayload,
   CompanionSummary,
+  ConversationTreePayload,
   CreationSession,
   DesktopBootstrap,
   FeaturesConfig,
+  GreetingsPayload,
+  InteractionMode,
   MemoryItem,
   ModelSettings,
   ModelTestResult,
+  PresetSummary,
   SimpleProvider,
   TemplateSummary,
   TraceDetail,
@@ -521,5 +525,148 @@ export class CompanionApiClient {
       `/api/v1/companions/${encodeURIComponent(companionId)}/traces/${encodeURIComponent(turnId)}`
     );
     return data.trace;
+  }
+
+  // v0.3 S1: Presets, Greetings & Conversation Tree APIs
+
+  async listPresets(): Promise<PresetSummary[]> {
+    const data = await this.request<{ presets: PresetSummary[] }>('/api/v1/presets');
+    return data.presets;
+  }
+
+  async importPresetFile(file: File): Promise<PresetSummary> {
+    const form = new FormData();
+    form.append('file', file);
+    const data = await this.request<{ preset: PresetSummary }>('/api/v1/presets/import', {
+      method: 'POST',
+      body: form,
+    });
+    return data.preset;
+  }
+
+  async updatePresetEntry(
+    presetId: string,
+    entryId: string,
+    patch: { enabled?: boolean; depth?: number; order?: number; content?: string }
+  ): Promise<PresetSummary> {
+    const data = await this.request<{ preset: PresetSummary }>(
+      `/api/v1/presets/${encodeURIComponent(presetId)}/entries/${encodeURIComponent(entryId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      }
+    );
+    return data.preset;
+  }
+
+  async getActivePresets(companionId: string): Promise<Record<string, string>> {
+    const data = await this.request<{ active_presets: Record<string, string> }>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/presets/active`
+    );
+    return data.active_presets;
+  }
+
+  async setActivePreset(
+    companionId: string,
+    mode: InteractionMode,
+    presetId: string
+  ): Promise<Record<string, string>> {
+    const data = await this.request<{ active_presets: Record<string, string> }>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/presets/active`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ mode, preset_id: presetId }),
+      }
+    );
+    return data.active_presets;
+  }
+
+  async getGreetings(
+    companionId: string,
+    sessionId: string,
+    workspaceId?: string
+  ): Promise<GreetingsPayload> {
+    const params = new URLSearchParams({ session_id: sessionId });
+    if (workspaceId) params.set('workspace_id', workspaceId);
+    return this.request<GreetingsPayload>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/greetings?${params.toString()}`
+    );
+  }
+
+  async selectGreeting(
+    companionId: string,
+    greetingIndex: number,
+    sessionId: string,
+    workspaceId?: string
+  ): Promise<{ active_index: number; tree: ConversationTreePayload; state: Record<string, unknown> }> {
+    return this.request(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/greetings/select`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          greeting_index: greetingIndex,
+          session_id: sessionId,
+          workspace_id: workspaceId || null,
+        }),
+      }
+    );
+  }
+
+  async getConversationTree(
+    companionId: string,
+    sessionId: string,
+    workspaceId?: string
+  ): Promise<ConversationTreePayload> {
+    const params = new URLSearchParams({ session_id: sessionId });
+    if (workspaceId) params.set('workspace_id', workspaceId);
+    return this.request<ConversationTreePayload>(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/tree?${params.toString()}`
+    );
+  }
+
+  async swipeNode(
+    companionId: string,
+    nodeId: string,
+    payload: { action: 'switch' | 'regenerate'; swipe_index?: number; mode?: InteractionMode }
+  ): Promise<{ tree: ConversationTreePayload; state: Record<string, unknown> }> {
+    return this.request(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/tree/nodes/${encodeURIComponent(nodeId)}/swipe`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  async editNode(
+    companionId: string,
+    nodeId: string,
+    payload: { content: string; mode: InteractionMode; regenerate: boolean }
+  ): Promise<{ tree: ConversationTreePayload; state: Record<string, unknown> }> {
+    return this.request(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/tree/nodes/${encodeURIComponent(nodeId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  async activateBranch(
+    companionId: string,
+    nodeId: string,
+    makeLeaf?: boolean
+  ): Promise<{
+    restored_from_version?: number | null;
+    tree: ConversationTreePayload;
+    state: Record<string, unknown>;
+  }> {
+    return this.request(
+      `/api/v1/companions/${encodeURIComponent(companionId)}/tree/nodes/${encodeURIComponent(nodeId)}/activate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(makeLeaf === undefined ? {} : { make_leaf: makeLeaf }),
+      }
+    );
   }
 }

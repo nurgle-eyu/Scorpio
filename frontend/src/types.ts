@@ -155,6 +155,113 @@ export interface TraceSummary {
   anti_junk_blocked?: boolean;
 }
 
+export interface PrefixItemDigest {
+  segment: 'static_prefix' | 'semi_static_hot';
+  item_id: string;
+  label: string;
+  sha256: string;
+  length: number;
+}
+
+export interface PrefixDiffEntry {
+  segment: 'static_prefix' | 'semi_static_hot';
+  item_id: string;
+  label: string;
+  change_type: 'added' | 'removed' | 'modified';
+  prev_sha256?: string | null;
+  curr_sha256?: string | null;
+  prev_len: number;
+  curr_len: number;
+}
+
+export interface PrefixDiffReport {
+  compared_to_turn_id?: string | null;
+  segment1_stable: boolean;
+  segment2_stable: boolean;
+  stable: boolean;
+  changed_items: PrefixDiffEntry[];
+}
+
+export interface PresetEntry {
+  entry_id: string;
+  name: string;
+  role: 'system' | 'user' | 'assistant';
+  placement: 'static_prefix' | 'dynamic_inject' | 'depth_message';
+  depth: number;
+  order: number;
+  enabled: boolean;
+  mode_scope: InteractionMode[];
+  content: string;
+  category: string;
+  is_marker: boolean;
+}
+
+export interface PresetSummary {
+  preset_id: string;
+  name: string;
+  description: string;
+  source: 'builtin' | 'st_import' | 'custom';
+  default_for_mode?: InteractionMode | null;
+  take_over_framework: boolean;
+  merge_assistant_prefill: boolean;
+  strip_cot_tags: boolean;
+  sampling: Record<string, number | null>;
+  entries_count: number;
+  enabled_count: number;
+  entries: PresetEntry[];
+}
+
+export interface CompanionGreeting {
+  index: number;
+  label: string;
+  is_primary: boolean;
+  content: string;
+  raw_content: string;
+}
+
+export interface GreetingsPayload {
+  companion_id: string;
+  session_id: string;
+  scope: string;
+  greetings: CompanionGreeting[];
+  active_index: number;
+  has_conversation: boolean;
+}
+
+export interface ConversationTreeNode {
+  node_id: string;
+  parent_node_id?: string | null;
+  session_id: string;
+  scope: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  swipe_group_id: string;
+  swipe_index: number;
+  is_active: boolean;
+  state_version?: number | null;
+  turn_id?: string | null;
+  created_at: string;
+}
+
+export interface SwipeSiblingSummary {
+  node_id: string;
+  swipe_index: number;
+  is_active: boolean;
+  state_version?: number | null;
+  created_at: string;
+}
+
+export interface ConversationTreePayload {
+  companion_id: string;
+  session_id: string;
+  scope: string;
+  active_leaf_id?: string | null;
+  active_path: ConversationTreeNode[];
+  nodes: ConversationTreeNode[];
+  siblings_by_group: Record<string, SwipeSiblingSummary[]>;
+  current_state_version: number;
+}
+
 export interface TraceDetail {
   turn_id: string;
   companion_id: string;
@@ -164,6 +271,8 @@ export interface TraceDetail {
   timestamp: string;
   latency_ms: number;
   crisis_triggered: boolean;
+  active_preset_id?: string | null;
+  depth_injections_count?: number;
   llm_usage: Record<string, unknown>;
   token_report?: Record<string, unknown> | null;
   segments?: {
@@ -175,6 +284,8 @@ export interface TraceDetail {
     semi_static_hot: string;
     dynamic_inject: string;
   } | null;
+  prefix_digests?: PrefixItemDigest[];
+  prefix_diff?: PrefixDiffReport | null;
   recalled_memories: Array<{
     item: MemoryItem;
     score?: number;
@@ -203,6 +314,11 @@ export interface ChatMessageItem {
   role: 'user' | 'assistant' | 'system';
   bubbles: string[];
   turnId?: string;
+  nodeId?: string;
+  swipeGroupId?: string;
+  swipeIndex?: number;
+  stateVersion?: number | null;
+  isGreeting?: boolean;
   timestamp: string;
   recalledNotes?: RecalledNote[];
   streaming?: boolean;
