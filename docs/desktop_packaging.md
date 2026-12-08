@@ -33,13 +33,19 @@ npm run build
 
 普通用户运行 `companion serve` 或 `CompanionCore.exe` 时**完全不需要安装 Node.js**。
 
-## 3. 打包独立 Windows `.exe`
+## 3. 打包独立 Windows `.exe`、便携版 ZIP 与安装包
 
-默认打包为**便携目录版**（`dist/CompanionCore/CompanionCore.exe`，双击秒开无解压延迟）：
+默认打包为**便携目录版**（`dist/CompanionCore/CompanionCore.exe`，双击秒开无解压延迟），并支持同时生成不含个人数据的干净发布包：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging/pyinstaller/build_windows.ps1 -SmokeTest
+# 打包 + 自检 + 生成干净便携版 ZIP（dist/release/CompanionCore-Portable-Windows-x64.zip）
+powershell -ExecutionPolicy Bypass -File packaging/pyinstaller/build_windows.ps1 -SmokeTest -ZipRelease
+
+# 若本机已安装 Inno Setup 6，可同时生成 Windows 安装包（dist/release/CompanionCore-Setup-Windows-x64.exe）
+powershell -ExecutionPolicy Bypass -File packaging/pyinstaller/build_windows.ps1 -SmokeTest -ZipRelease -BuildInstaller
 ```
+
+如不想在本地安装 Inno Setup，直接推送版本标签（如 `git tag v0.1.0 && git push origin v0.1.0`）或在 GitHub 仓库的 **Actions → Release Windows Desktop → Run workflow** 一键触发云端构建，会自动把便携版 ZIP 和 Windows 安装包一起发布到 **GitHub Releases**。
 
 如需打包为单文件 `.exe`（`dist/CompanionCore.exe`）：
 

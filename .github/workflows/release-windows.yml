@@ -1,0 +1,140 @@
+name: Release Windows Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+        type: string
+      publish_release:
+        description: "Automatically publish to GitHub Releases"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: "frontend/package-lock.json"
+
+      - name: Build frontend static assets
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Set up uv & Python 3.11
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install runtime and desktop packaging dependencies
+        run: uv sync --locked --no-dev --extra desktop
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $iscc = @(
+            (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Determine release tag and version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $tag = "${{ inputs.tag }}".Trim()
+            if (-not $tag) { $tag = "v0.1.0" }
+          }
+          $ver = $tag.TrimStart("v", "V")
+          if ($ver -notmatch '^\d+\.\d+\.\d+') {
+            $ver = "0.1.0"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Release tag: $tag | App version: $ver"
+
+      - name: Build Portable ZIP and Windows Installer (.exe)
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File packaging/pyinstaller/build_windows.ps1 `
+            -SkipFrontendBuild `
+            -SmokeTest `
+            -ZipRelease `
+            -BuildInstaller `
+            -Version "${{ steps.meta.outputs.version }}"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CompanionCore-Windows-${{ steps.meta.outputs.tag }}
+          path: |
+            dist/release/CompanionCore-Portable-Windows-x64.zip
+            dist/release/CompanionCore-Setup-Windows-x64.exe
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $zip = "dist/release/CompanionCore-Portable-Windows-x64.zip"
+          $setup = "dist/release/CompanionCore-Setup-Windows-x64.exe"
+          $notes = @"
+          ## Companion Core $tag（Windows 一键开箱版）
+
+          无需安装 Python、Git 或命令行，任选下方一种方式即可**两步启动**：
+
+          ### 方式一：安装包版（推荐，自动创建桌面图标）
+          1. 下载并双击 **`CompanionCore-Setup-Windows-x64.exe`**，一路点下一步安装完成；
+          2. 安装结束后自动启动（或双击桌面 **Companion Core** 图标打开）。
+
+          ### 方式二：免安装便携版（解压即用）
+          1. 下载 **`CompanionCore-Portable-Windows-x64.zip`** 并解压到任意文件夹；
+          2. 打开文件夹，双击 **`CompanionCore.exe`** 即可使用。
+
+          > 首次打开软件会自动弹出引导窗口：粘贴你的大模型 API Key（或选择本地 Ollama / 先离线试玩）即可开始聊天。所有伴侣记忆与配置均保存在本地，覆盖升级不丢数据。
+          "@
+
+          $notesFile = Join-Path $env:RUNNER_TEMP "release_notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding UTF8
+
+          $ErrorActionPreference = "Continue"
+          gh release view $tag *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+
+          if ($exists) {
+            gh release upload $tag $zip $setup --clobber
+            gh release edit $tag --notes-file $notesFile
+          } else {
+            gh release create $tag $zip $setup `
+              --target "${{ github.sha }}" `
+              --title "Companion Core $tag" `
+              --notes-file $notesFile
+          }

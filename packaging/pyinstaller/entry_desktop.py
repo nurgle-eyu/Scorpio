@@ -36,19 +36,18 @@ def _run_smoke_test() -> int:
         )
         server.start()
         try:
-            html = httpx.get(f"{server.url}/", timeout=5.0)
-            js = httpx.get(f"{server.url}/web/app.js", timeout=5.0)
-            css = httpx.get(f"{server.url}/web/styles.css", timeout=5.0)
-            comps = httpx.get(
-                f"{server.url}/api/v1/companions",
-                headers={"Authorization": f"Bearer {server.token}"},
-                timeout=5.0,
-            )
-            model_cfg = httpx.get(
-                f"{server.url}/api/v1/settings/model",
-                headers={"Authorization": f"Bearer {server.token}"},
-                timeout=5.0,
-            )
+            with httpx.Client(trust_env=False, timeout=5.0) as client:
+                html = client.get(f"{server.url}/")
+                js = client.get(f"{server.url}/web/app.js")
+                css = client.get(f"{server.url}/web/styles.css")
+                comps = client.get(
+                    f"{server.url}/api/v1/companions",
+                    headers={"Authorization": f"Bearer {server.token}"},
+                )
+                model_cfg = client.get(
+                    f"{server.url}/api/v1/settings/model",
+                    headers={"Authorization": f"Bearer {server.token}"},
+                )
             if not (
                 html.status_code == 200
                 and js.status_code == 200

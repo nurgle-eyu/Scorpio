@@ -32,6 +32,26 @@ class DesktopRuntimePaths:
     web_dir: Path | None
 
 
+def _is_dir_writable(path: Path) -> bool:
+    """Verify whether the current user can create files inside a directory."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".companion_write_probe_{os.getpid()}_{secrets.token_hex(4)}"
+        probe.write_text("", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _fallback_user_data_dir() -> Path:
+    """Return a user-writable application data directory when exe dir is read-only."""
+    local_app_data = os.getenv("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        return (Path(local_app_data) / "CompanionCore").resolve()
+    return (Path.home() / ".companion-core").resolve()
+
+
 def resolve_runtime_paths(
     *,
     config_path: Path | None = None,
@@ -44,8 +64,10 @@ def resolve_runtime_paths(
     if env_home:
         base_dir = Path(env_home).expanduser().resolve()
     elif getattr(sys, "frozen", False):
-        # Portable layout: keep user data beside CompanionCore.exe so upgrades preserve memory
-        base_dir = Path(sys.executable).resolve().parent
+        # Portable layout: keep user data beside CompanionCore.exe when writable;
+        # fall back to %LOCALAPPDATA%/CompanionCore if installed under a read-only folder.
+        exe_dir = Path(sys.executable).resolve().parent
+        base_dir = exe_dir if _is_dir_writable(exe_dir) else _fallback_user_data_dir()
     else:
         base_dir = Path.cwd().resolve()
 
@@ -173,15 +195,16 @@ class DesktopRuntimeServer:
     def start(self, timeout_sec: float = 15.0) -> None:
         self._thread.start()
         deadline = time.monotonic() + timeout_sec
-        while time.monotonic() < deadline:
-            if not self._thread.is_alive():
-                raise RuntimeError("Local Companion Core server exited prematurely.")
-            try:
-                resp = httpx.get(f"{self.url}/healthz", timeout=0.5)
-                if resp.status_code == 200:
-                    return
-            except Exception:
-                time.sleep(0.05)
+        with httpx.Client(trust_env=False, timeout=0.5) as client:
+            while time.monotonic() < deadline:
+                if not self._thread.is_alive():
+                    raise RuntimeError("Local Companion Core server exited prematurely.")
+                try:
+                    resp = client.get(f"{self.url}/healthz")
+                    if resp.status_code == 200:
+                        return
+                except Exception:
+                    time.sleep(0.05)
         raise RuntimeError(f"Local Companion Core server did not become ready in {timeout_sec}s.")
 
     def stop(self, timeout_sec: float = 8.0) -> None:
