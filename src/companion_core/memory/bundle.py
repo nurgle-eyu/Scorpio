@@ -7,6 +7,7 @@ import contextlib
 import json
 import re
 import sqlite3
+import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -77,6 +78,16 @@ class SoulBundleManager:
         )
         self.memory_md_max_lines = memory_md_max_lines
         self.global_memory_shared = global_memory_shared
+        self._workspace_locks_guard = threading.Lock()
+        self._workspace_locks: dict[str, threading.Lock] = {}
+
+    def _get_workspace_lock(self, companion_id: str) -> threading.Lock:
+        with self._workspace_locks_guard:
+            lock = self._workspace_locks.get(companion_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._workspace_locks[companion_id] = lock
+            return lock
 
     def companion_root(self, companion_id: str) -> Path:
         valid_id = validate_identifier(companion_id, label="companion_id")
@@ -327,27 +338,34 @@ class SoulBundleManager:
         create_only: bool = False,
     ) -> Path:
         """Write a workspace document strictly isolated from USER.md / MEMORY.md."""
-        # Resolve the workspace under the lock too: on Windows another worker may
-        # create the missing directory while Path.resolve() is traversing it.
-        db_path = self.index_db_path(companion_id)
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        # Resolve the workspace under a dedicated lock (never index.sqlite, which may
+        # concurrently initialize WAL mode): on Windows another worker may create the
+        # missing directory while Path.resolve() is traversing it.
+        lock_db = self.resolve_companion_file(companion_id, ".workspace_lock.sqlite")
+        lock_db.parent.mkdir(parents=True, exist_ok=True)
+        with (
+            self._get_workspace_lock(companion_id),
+            contextlib.closing(sqlite3.connect(lock_db, timeout=30.0)) as conn,
+        ):
             conn.execute("BEGIN IMMEDIATE")
-            path = self.resolve_workspace_file(companion_id, workspace_id, filename)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if create_only and path.exists():
-                raise WorkspaceConflictError("章节已存在，请选择其他文件名。")
-            if expected_content is not None:
-                current = path.read_text(encoding="utf-8") if path.exists() else ""
-                if current != expected_content:
-                    raise WorkspaceConflictError("稿件已发生变化，请重新读取后再提交。")
-            with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-                temp_path = Path(tmp.name)
             try:
-                temp_path.write_text(content, encoding="utf-8")
-                temp_path.replace(path)
+                path = self.resolve_workspace_file(companion_id, workspace_id, filename)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if create_only and path.exists():
+                    raise WorkspaceConflictError("章节已存在，请选择其他文件名。")
+                if expected_content is not None:
+                    current = path.read_text(encoding="utf-8") if path.exists() else ""
+                    if current != expected_content:
+                        raise WorkspaceConflictError("稿件已发生变化，请重新读取后再提交。")
+                with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                    temp_path = Path(tmp.name)
+                try:
+                    temp_path.write_text(content, encoding="utf-8")
+                    temp_path.replace(path)
+                finally:
+                    temp_path.unlink(missing_ok=True)
             finally:
-                temp_path.unlink(missing_ok=True)
+                conn.rollback()
         return path
 
     def append_archive_record(
