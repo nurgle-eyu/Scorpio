@@ -36,7 +36,13 @@ Most open-source chat UIs stop at stuffing a persona into a system prompt and bo
   - **G4**: `<memory_context trust="data_only">` prompt-injection boundary + output secret redaction.
   - **G5**: Configurable, transparent mental-crisis gentle guardrail (provides real help resources and blocks romantic state advancement).
   - **G6**: 100% SQLite index rebuild + rollback to any historical state snapshot version.
-- **Built-In Static Web Debug Console**: Served directly by `uv run companion serve` (no Node.js build chain) with multi-bubble chat, mode switching (`chat` / `rp` / `writing`), **Context X-Ray**, hot-file & workspace editors, one-click **Auto Dream**, and **Time-Travel** clock controls.
+- **Modular Presets, Conversation Tree & RP Theater (v0.3)**:
+  - Built-in mode presets (`companion_natural`, `theater_narrative`, `writing_coauthor`) + SillyTavern preset JSON import with segment-aware Prefix Diff diagnostics.
+  - Conversation DAG tree with message Swipe regeneration, multi-greetings, and branch switching that automatically rolls back `state.json` & workspace MVU variables.
+  - Dual-view regex pipeline with ReDoS guard + DOMPurify-sanitized pure HTML/CSS statusbars, declarative quick actions, isolated `workspace_vars` MVU state machine, and recursive/Sticky/Cooldown/AST-conditional Lorebook with exact `depth` injection.
+- **Split-View Writing Studio (v0.3)**:
+  - Dedicated `writing` mode split workspace (left co-creation chat, right live draft & `canon_sheet.md` editor) with single-pass / optional Critic→Rewriter deep rewrite, bilingual word-level diff, human-confirmed Canon Sync, and chapter consistency checks.
+- **Built-In Static Web UI & Native Windows Desktop App**: Download one-click Windows Installer / Portable ZIP from [Releases](https://github.com/nurgle-eyu/Scorpio/releases/latest), or run `uv run companion desktop` / `uv run companion serve` directly from source.
 
 ---
 
@@ -46,8 +52,8 @@ Prerequisites: **Python 3.11+** and [`uv`](https://docs.astral.sh/uv/) (no Docke
 
 ```bash
 # 1. Clone and install
-git clone https://github.com/<your-org>/companion-core.git
-cd companion-core
+git clone https://github.com/nurgle-eyu/Scorpio.git
+cd Scorpio
 uv sync --locked --no-dev
 
 # 2. Copy config and environment template
@@ -75,6 +81,7 @@ If downloads from PyPI are slow or restricted, use the [PyPI mirror instructions
 Located under `companions/examples/` (100% sanitized, zero personal data):
 1. **`daily_companion` (林晚 / Lin Wan)** — Warm, grounded daily emotional companion with tuned `voice_anchors.md` and `skills/daily_pacing.md`.
 2. **`novel_partner` (沈砚 / Shen Yan)** — Creative writing & story co-creation partner with a sample `lorebook.json` and isolated `workspace/demo_story/` (`canon_sheet.md` + `ch01_draft.md`).
+3. **`theater_showcase` (雾港剧场 / Mist Harbor Theater)** — Full RP theater showcase featuring multi-greetings, dual-view regex HTML statusbar, MVU schema variables, and recursive/conditional Lorebook entries.
 
 ---
 

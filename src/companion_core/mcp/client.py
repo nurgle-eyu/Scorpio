@@ -13,6 +13,7 @@ from urllib.parse import urljoin
 
 import httpx
 
+from companion_core import __version__
 from companion_core.config import MCPServerConfig
 from companion_core.core.types import ToolSchema
 
@@ -125,7 +126,7 @@ class MCPTransportClient(ABC):
             {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": "companion-core", "version": "0.1.0"},
+                "clientInfo": {"name": "companion-core", "version": __version__},
             },
         )
         if "error" in resp and resp["error"] is not None:

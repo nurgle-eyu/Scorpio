@@ -3,7 +3,7 @@
 ; preserves companions/, global/, config.yaml, and .env across upgrades.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.3.0"
 #endif
 
 #ifndef SourceDir

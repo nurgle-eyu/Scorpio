@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from companion_core import __version__
 from companion_core.config import AppConfig
 from companion_core.core.clock import VirtualClock
 from companion_core.core.protocols import MCPBridge, ModelRouter
@@ -77,7 +78,7 @@ def create_app(
 
     app = FastAPI(
         title="Companion Core Server",
-        version="0.1.0",
+        version=__version__,
         lifespan=_lifespan,
     )
     app.state.config = cfg

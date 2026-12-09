@@ -37,17 +37,19 @@ Windows 用户直接从 [Releases 页面](https://github.com/nurgle-eyu/Scorpio/
   - 伴侣的人设、对你的印象和重要回忆会自动沉淀在本地，不会聊久了就失忆；
   - 闲置时自动整理回忆（合并重复、把“明天/下周”自动转成具体日期），回复想起旧事时会轻轻提示，**记错了可以当场点一下修正**。
 
-- **日常陪伴 / 角色扮演 / 小说共创，互不串台**
+- **日常陪伴 / 剧场 RP / 写作工坊，三态合一且互不串台**
   - 顶部一键切换 **`💬 陪伴`**、**`🎭 RP`**、**`✍️ 写作`** 三种模式；
-  - 写小说、跑剧情的草稿和大纲单独存在隔离工作区，**绝不会污染**伴侣对你现实生活的记忆。
+  - **RP 剧场模式**：支持双视图正则与安全纯 HTML/CSS 状态栏、快捷选项、工作区 MVU 变量状态机，以及递归 / Sticky / Cooldown / AST 条件 / 精确 `depth` 插楼高阶世界书；
+  - **写作工坊模式**：自动切换左右分栏（左构思对话 / 右正文与 `canon_sheet.md` 直改），支持选段单步/深度改稿中英文词级 Diff、人工确认同步设定集与章节一致性检查；
+  - 小说与 RP 草稿、变量和大纲全部隔离在独立工作区，**绝不会污染**伴侣对你现实生活的记忆。
 
-- **自然聊天体验 & 极简外观**
-  - 默认纯净白 + 极简墨黑，支持深邃黑及 6 种强调色自由切换；
-  - 支持自然的多气泡节奏、连发短句自动合并、流式输出与反复读抑制；
+- **模块化预设 + 对话树回溯 + 极简外观**
+  - 内置三套官方模式预设并支持一键导入社区 **SillyTavern 预设 JSON**；支持多开场白切换、消息楼层 Swipe 重生成与分支回溯（自动联动回滚状态快照）；
+  - 默认纯净白 + 极简墨黑，支持深邃黑及 6 种强调色自由切换；支持自然多气泡节奏、连发短句合并、流式输出与反复读抑制；
   - 专门优化了思考/推理模型的输出额度（默认 `8192`，最高不限制）并自带「关闭深度思考」快速响应开关，聊天不卡顿。
 
 - **开箱模板 + 兼容主流角色卡**
-  - 内置日常陪伴模板 **「林晚」** 与小说搭档模板 **「沈砚」**；
+  - 内置日常陪伴模板 **「林晚」**、小说搭档模板 **「沈砚」** 与剧场展示模板 **「雾港剧场」**；
   - 支持直接导入社区 **CCv2 / CCv3 角色卡（`.png` / `.json` / `.charx`）** 与 **Lorebook 世界书**；
   - 侧边抽屉可视化编辑头像、小档案、印象便签和回忆卡片，不用碰代码文件；也支持一键清除个人隐私导出分享包。
 
@@ -133,7 +135,7 @@ uv run pytest
 <details>
 <summary><strong>4. 打包 Windows 便携版 ZIP 与安装包（本地 / GitHub Actions 自动发布）</strong></summary>
 
-- **GitHub 云端一键发布**：仓库已配置 `.github/workflows/release-windows.yml`。推送版本标签（如 `git tag v0.1.0 && git push origin v0.1.0`）或在 GitHub 的 **Actions → Release Windows Desktop** 点击 **Run workflow**，即可自动构建并通过自检，将 `CompanionCore-Portable-Windows-x64.zip` 与 `CompanionCore-Setup-Windows-x64.exe` 发布到 Releases 页面。
+- **GitHub 云端一键发布**：仓库已配置 `.github/workflows/release-windows.yml`。推送版本标签（如 `git tag v0.3.0 && git push origin v0.3.0`）或在 GitHub 的 **Actions → Release Windows Desktop** 点击 **Run workflow**，即可自动构建并通过自检，将 `CompanionCore-Portable-Windows-x64.zip` 与 `CompanionCore-Setup-Windows-x64.exe` 发布到 Releases 页面。
 - **本机打包命令**：
   ```powershell
   # 打包便携版 + 干净发布 ZIP（若本机已安装 Inno Setup 6，可再加 -BuildInstaller 生成安装包）

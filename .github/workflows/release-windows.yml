@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.3.0)"
         required: true
-        default: "v0.1.0"
+        default: "v0.3.0"
         type: string
       publish_release:
         description: "Automatically publish to GitHub Releases"
@@ -68,11 +68,11 @@ jobs:
             $tag = "${{ github.ref_name }}"
           } else {
             $tag = "${{ inputs.tag }}".Trim()
-            if (-not $tag) { $tag = "v0.1.0" }
+            if (-not $tag) { $tag = "v0.3.0" }
           }
           $ver = $tag.TrimStart("v", "V")
           if ($ver -notmatch '^\d+\.\d+\.\d+') {
-            $ver = "0.1.0"
+            $ver = "0.3.0"
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -117,6 +117,12 @@ jobs:
           ### 方式二：免安装便携版（解压即用）
           1. 下载 **`CompanionCore-Portable-Windows-x64.zip`** 并解压到任意文件夹；
           2. 打开文件夹，双击 **`CompanionCore.exe`** 即可使用。
+
+          ### 本版核心亮点（v0.3 超级融合）
+          - **模块化预设引擎 & SillyTavern 预设导入**：内置自然陪伴 / 剧场叙事 / 写作共创三套官方预设，支持导入社区 ST 预设 JSON、精细开关词条与 Prompt Cache 前缀 Diff 透视；
+          - **对话树分支回溯 & 多开场白**：支持消息楼层 Swipe 重生成、历史分支切换（自动回滚 `state.json` 与工作区 MVU 状态）与角色卡多开场白切换；
+          - **RP 剧场体验升级**：支持双视图正则清洗与安全沙箱 HTML/CSS 状态栏、声明式快捷选项、隔离工作区 MVU 变量状态机，以及支持递归/Sticky/Cooldown/AST 条件求值与精确 `depth` 插楼的高阶世界书；
+          - **写作工坊左右分栏**：切换「✍️ 写作」模式自动进入左构思对话 / 右正文与 `canon_sheet.md` 直改分栏，支持选段极速/深度改稿中英文词级 Diff、人工确认同步设定集与章节一致性检查。
 
           > 首次打开软件会自动弹出引导窗口：粘贴你的大模型 API Key（或选择本地 Ollama / 先离线试玩）即可开始聊天。所有伴侣记忆与配置均保存在本地，覆盖升级不丢数据。
           "@

@@ -48,14 +48,20 @@ def _run_smoke_test() -> int:
                     f"{server.url}/api/v1/settings/model",
                     headers={"Authorization": f"Bearer {server.token}"},
                 )
+                presets = client.get(
+                    f"{server.url}/api/v1/presets",
+                    headers={"Authorization": f"Bearer {server.token}"},
+                )
             if not (
                 html.status_code == 200
                 and js.status_code == 200
                 and css.status_code == 200
                 and comps.status_code == 200
                 and model_cfg.status_code == 200
+                and presets.status_code == 200
                 and server.token not in html.text
                 and len(comps.json().get("companions") or []) >= 1
+                and len(presets.json().get("presets") or []) >= 3
             ):
                 return 2
             # Verify Jieba tokenization works inside frozen bundle
